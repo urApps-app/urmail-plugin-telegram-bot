@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Telegram Bot</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--vellum-surface, #ffffff);
+      --fg: var(--vellum-ink, #111827);
+      --muted: var(--vellum-ink-muted, #6b7280);
+      --border: var(--vellum-border, #e5e7eb);
+      --card: var(--vellum-surface-raised, #f9fafb);
+      --accent: var(--brand-primary, #2563eb);
+      --accent-fg: var(--brand-primary-fg, #ffffff);
+      --danger: var(--vellum-danger, #dc2626);
+      --ok-bg: #dcfce7;
+      --ok-fg: #166534;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--vellum-surface, #0f172a);
+        --fg: var(--vellum-ink, #f8fafc);
+        --muted: var(--vellum-ink-muted, #94a3b8);
+        --border: var(--vellum-border, #1e293b);
+        --card: var(--vellum-surface-raised, #1e293b);
+        --accent: var(--brand-primary, #3b82f6);
+        --ok-bg: #14532d;
+        --ok-fg: #bbf7d0;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    h2 { margin: 0; font-size: 15px; font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--border);
+      color: var(--fg);
+    }
+    .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .muted { font-size: 12px; color: var(--muted); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    button.primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: var(--accent);
+    }
+    button.danger { color: var(--danger); }
+    .link-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      margin-bottom: 8px;
+    }
+    .code-box {
+      margin-top: 10px;
+      padding: 10px;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .hidden { display: none; }
+    label.check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      margin: 8px 0;
+      cursor: pointer;
+    }
+    label.check input { width: auto; margin: 0; }
+    .status { font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .status.error { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <h2>Telegram Bot Connection</h2>
+      <span id="bot-badge" class="badge">Loading...</span>
+    </div>
+    <div id="bot-meta" class="muted" style="margin-bottom:10px;"></div>
+    <div id="links-list"></div>
+    <div class="row" style="margin-top:8px;">
+      <button id="btn-link-code" class="primary" type="button">Generate Link Code</button>
+      <button id="btn-refresh" type="button">Refresh</button>
+    </div>
+    <div id="link-code-box" class="code-box hidden"></div>
+    <div id="link-status" class="status"></div>
+  </div>
+
+  <div class="card">
+    <div class="header">
+      <h2>Notification Preferences</h2>
+    </div>
+    <label class="check">
+      <input id="pref-new-mail" type="checkbox" checked />
+      <span>Notify on new incoming email</span>
+    </label>
+    <label class="check">
+      <input id="pref-ai-summary" type="checkbox" />
+      <span>Include AI summary in notifications</span>
+    </label>
+    <label class="check">
+      <input id="pref-login-alerts" type="checkbox" checked />
+      <span>Receive 2FA approvals and login alerts</span>
+    </label>
+    <div class="row" style="margin-top:10px;">
+      <button id="btn-save-prefs" class="primary" type="button">Save Preferences</button>
+    </div>
+    <div id="prefs-status" class="status"></div>
+  </div>
+
+  <script>
+    (function () {
+      const CHANNEL = "urmail:plugin-ui-bridge";
+      let seq = 0;
+      const pending = new Map();
+
+      function callBridge(method, params) {
+        if (!window.parent || window.parent === window) {
+          return Promise.reject(new Error("Plugin UI bridge host window unavailable"));
+        }
+        const id = "urmail-ui-" + (++seq) + "-" + Date.now().toString(36);
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            if (!pending.has(id)) return;
+            pending.delete(id);
+            reject(new Error("Plugin UI bridge call timed out: " + method));
+          }, 15000);
+          pending.set(id, { resolve, reject, timer });
+          window.parent.postMessage({
+            channel: CHANNEL,
+            id: id,
+            method: method,
+            params: params
+          }, "*");
+        });
+      }
+
+      const bridge = {
+        getContext: () => callBridge("getContext"),
+        getThemeTokens: () => callBridge("getThemeTokens"),
+        rpc: (method, path, body) => callBridge("rpc", { method: method, path: path, body: body }),
+        resize: (height) => callBridge("resize", { height: height }),
+        notify: (level, messageKey, params) => callBridge("notify", { level: level, messageKey: messageKey, params: params }),
+        emitAction: (type, payload) => callBridge("emitAction", { type: type, payload: payload })
+      };
+
+      window.addEventListener("message", (event) => {
+        if (window.parent && event.source && event.source !== window.parent) return;
+        const data = event.data;
+        if (!data || typeof data !== "object" || typeof data.id !== "string") return;
+        const entry = pending.get(data.id);
+        if (!entry) return;
+        pending.delete(data.id);
+        clearTimeout(entry.timer);
+        if (data.error !== undefined) {
+          const msg = typeof data.error === "string"
+            ? data.error
+            : (data.error && data.error.message) || "Plugin UI bridge error";
+          entry.reject(new Error(msg));
+          return;
+        }
+        entry.resolve(data.result);
+      });
+
+      function notifyResize() {
+        bridge.resize(document.documentElement.scrollHeight).catch(() => {});
+      }
+
+      function setStatus(id, text, isErr) {
+        const el = document.getElementById(id);
+        el.textContent = text || "";
+        el.className = isErr ? "status error" : "status";
+        notifyResize();
+      }
+
+      function renderLinks(links) {
+        const container = document.getElementById("links-list");
+        container.replaceChildren();
+        if (!links || links.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "muted";
+          empty.textContent = "No Telegram account linked to this mailbox yet.";
+          container.appendChild(empty);
+          notifyResize();
+          return;
+        }
+        links.forEach((link) => {
+          const item = document.createElement("div");
+          item.className = "link-item";
+
+          const info = document.createElement("div");
+          const title = document.createElement("div");
+          title.textContent = link.telegram_username
+            ? ("@" + link.telegram_username)
+            : ("Chat #" + (link.telegram_chat_id || link.id));
+          const meta = document.createElement("div");
+          meta.className = "muted";
+          meta.textContent = "Chat ID: " + (link.telegram_chat_id || "-") +
+            (link.notify_enabled === false ? " (notifications paused)" : " (notifications active)");
+          info.appendChild(title);
+          info.appendChild(meta);
+
+          const actions = document.createElement("div");
+          actions.className = "row";
+          const unlinkBtn = document.createElement("button");
+          unlinkBtn.type = "button";
+          unlinkBtn.className = "danger";
+          unlinkBtn.textContent = "Unlink";
+          unlinkBtn.addEventListener("click", async () => {
+            setStatus("link-status", "Unlinking...", false);
+            try {
+              await bridge.rpc("DELETE", "/links/" + encodeURIComponent(String(link.id)));
+              setStatus("link-status", "Telegram account unlinked.", false);
+              bridge.notify("info", "plugin.telegram.unlinked").catch(() => {});
+              await loadStatus();
+            } catch (err) {
+              setStatus("link-status", err.message, true);
+            }
+          });
+          actions.appendChild(unlinkBtn);
+          item.appendChild(info);
+          item.appendChild(actions);
+          container.appendChild(item);
+        });
+        notifyResize();
+      }
+
+      async function loadStatus() {
+        try {
+          const res = await bridge.rpc("GET", "/status");
+          const badge = document.getElementById("bot-badge");
+          const meta = document.getElementById("bot-meta");
+          if (res && res.configured) {
+            badge.textContent = "Bot Active";
+            badge.className = "badge ok";
+            meta.textContent = res.bot_username
+              ? ("Connected bot: @" + res.bot_username.replace(/^@/, ""))
+              : "Bot is configured and running.";
+          } else {
+            badge.textContent = "Not Configured";
+            badge.className = "badge";
+            meta.textContent = "Ask an administrator to configure the Telegram Bot token in Console.";
+          }
+          renderLinks((res && res.links) || []);
+          const prefs = (res && res.preferences) || {};
+          if (typeof prefs.notify_new_mail === "boolean") {
+            document.getElementById("pref-new-mail").checked = prefs.notify_new_mail;
+          }
+          if (typeof prefs.include_ai_summary === "boolean") {
+            document.getElementById("pref-ai-summary").checked = prefs.include_ai_summary;
+          }
+          if (typeof prefs.notify_login_alerts === "boolean") {
+            document.getElementById("pref-login-alerts").checked = prefs.notify_login_alerts;
+          }
+        } catch (err) {
+          setStatus("link-status", err.message, true);
+        }
+        notifyResize();
+      }
+
+      document.getElementById("btn-link-code").addEventListener("click", async () => {
+        setStatus("link-status", "Generating link code...", false);
+        try {
+          const res = await bridge.rpc("POST", "/link-code");
+          const box = document.getElementById("link-code-box");
+          box.classList.remove("hidden");
+          const botHandle = res && res.bot_username ? ("@" + res.bot_username.replace(/^@/, "")) : "the bot";
+          box.textContent = "Send `/bind " + (res.code || "") + "` to " + botHandle +
+            (res && res.deep_link ? (" or open: " + res.deep_link) : "");
+          setStatus("link-status", "One-time link code generated (valid for 15 minutes).", false);
+          bridge.notify("success", "plugin.telegram.link_code_ready").catch(() => {});
+        } catch (err) {
+          setStatus("link-status", err.message, true);
+        }
+      });
+
+      document.getElementById("btn-refresh").addEventListener("click", () => {
+        setStatus("link-status", "", false);
+        void loadStatus();
+      });
+
+      document.getElementById("btn-save-prefs").addEventListener("click", async () => {
+        setStatus("prefs-status", "Saving...", false);
+        try {
+          await bridge.rpc("PATCH", "/preferences", {
+            notify_new_mail: document.getElementById("pref-new-mail").checked,
+            include_ai_summary: document.getElementById("pref-ai-summary").checked,
+            notify_login_alerts: document.getElementById("pref-login-alerts").checked
+          });
+          setStatus("prefs-status", "Preferences saved.", false);
+          bridge.notify("success", "plugin.telegram.preferences_saved").catch(() => {});
+        } catch (err) {
+          setStatus("prefs-status", err.message, true);
+        }
+      });
+
+      async function init() {
+        try {
+          const [ctx, tokens] = await Promise.all([
+            bridge.getContext().catch(() => null),
+            bridge.getThemeTokens().catch(() => null)
+          ]);
+          if (tokens && typeof tokens === "object") {
+            for (const [prop, val] of Object.entries(tokens)) {
+              if (typeof val === "string") {
+                document.documentElement.style.setProperty(prop, val);
+              }
+            }
+          }
+          if (ctx && ctx.theme_mode) {
+            document.documentElement.dataset.theme = String(ctx.theme_mode);
+          }
+        } finally {
+          await loadStatus();
+          notifyResize();
+        }
+      }
+
+      void init();
+    })();
+  </script>
+</body>
+</html>

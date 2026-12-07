@@ -168,9 +168,125 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) Plug
 
 	case strings.HasPrefix(req.Path, tgAppAPIPrefix):
 		return p.miniApp.Handle(ctx, req)
+
+	case req.Method == "GET" && req.Path == "/status":
+		return p.handleMailboxStatus(ctx, req)
+
+	case req.Method == "POST" && req.Path == "/link-code":
+		return p.handleMailboxLinkCode(ctx, req)
+
+	case req.Method == "DELETE" && strings.HasPrefix(req.Path, "/links/"):
+		return p.handleMailboxUnlink(ctx, req)
+
+	case (req.Method == "PATCH" || req.Method == "PUT") && req.Path == "/preferences":
+		return p.handleMailboxPreferences(ctx, req)
 	}
 
 	return jsonResp(404, map[string]string{"error": "NOT_FOUND"})
+}
+
+func mailboxIDFromHeaders(headers map[string]string) int64 {
+	raw := strings.TrimSpace(headerIgnoreCase(headers, "X-Urmail-Mailbox-ID"))
+	if raw == "" {
+		return 0
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+func (p *WASMPlugin) handleMailboxStatus(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	mailboxID := mailboxIDFromHeaders(req.Headers)
+	if mailboxID <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	configured, mode := p.bot.StatusSnapshot()
+	cfg, _ := p.backend.LoadCachedConfig(ctx)
+	dctx, err := p.backend.GetDispatchContext(ctx, "", "", "", mailboxID)
+	var bindings []MailboxBinding
+	if err == nil {
+		bindings = dctx.MailboxBindings
+	}
+	prefs, _ := p.backend.GetMailboxPreferences(ctx, mailboxID)
+	return jsonResp(200, map[string]any{
+		"configured":   configured,
+		"mode":         mode,
+		"bot_username": cfg.BotUsername,
+		"links":        bindings,
+		"preferences":  prefs,
+	})
+}
+
+func (p *WASMPlugin) handleMailboxLinkCode(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	mailboxID := mailboxIDFromHeaders(req.Headers)
+	if mailboxID <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	code := "tg_" + fmt.Sprintf("%x", p.platform.RandomBytes(8))
+	payload, _ := json.Marshal(map[string]any{
+		"mailbox_id": mailboxID,
+		"created_at": p.platform.NowUnix(),
+	})
+	_ = p.platform.KVPut(ctx, "link_code:"+code, payload, 900)
+	cfg, _ := p.backend.LoadCachedConfig(ctx)
+	deepLink := ""
+	if cfg.BotUsername != "" {
+		deepLink = "https://t.me/" + strings.TrimPrefix(cfg.BotUsername, "@") + "?start=bind_" + code
+	}
+	return jsonResp(200, map[string]any{
+		"code":               code,
+		"bot_username":       cfg.BotUsername,
+		"deep_link":          deepLink,
+		"expires_in_seconds": 900,
+	})
+}
+
+func (p *WASMPlugin) handleMailboxUnlink(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	mailboxID := mailboxIDFromHeaders(req.Headers)
+	if mailboxID <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	idStr := strings.TrimSpace(strings.TrimPrefix(req.Path, "/links/"))
+	linkID, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || linkID <= 0 {
+		return jsonResp(400, map[string]string{"error": "invalid link id"})
+	}
+	dctx, err := p.backend.GetDispatchContext(ctx, "", "", "", mailboxID)
+	if err != nil {
+		return jsonResp(500, map[string]string{"error": err.Error()})
+	}
+	owned := false
+	for _, b := range dctx.MailboxBindings {
+		if b.ID == linkID && b.MailboxID == mailboxID {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		return jsonResp(403, map[string]string{"error": "forbidden link access"})
+	}
+	if err := p.backend.DeleteLink(ctx, linkID); err != nil {
+		return jsonResp(500, map[string]string{"error": err.Error()})
+	}
+	return jsonResp(200, map[string]any{"ok": true})
+}
+
+func (p *WASMPlugin) handleMailboxPreferences(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	mailboxID := mailboxIDFromHeaders(req.Headers)
+	if mailboxID <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	var patch map[string]any
+	if err := decodeJSONBody(req.BodyB64, &patch); err != nil {
+		return jsonResp(400, map[string]string{"error": "invalid json"})
+	}
+	updated, err := p.backend.UpdateMailboxPreferences(ctx, mailboxID, patch)
+	if err != nil {
+		return jsonResp(500, map[string]string{"error": err.Error()})
+	}
+	return jsonResp(200, map[string]any{"preferences": updated})
 }
 
 func (p *WASMPlugin) handleWebhook(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
