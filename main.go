@@ -10,8 +10,8 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/bushixiucai/urmail/plugins/telegram-bot/bot"
-	plugingo "github.com/bushixiucai/urmail/sdk/plugin-go"
+	"github.com/urApps-app/urmail-plugin-telegram-bot/bot"
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 type sdkPlatform struct{}

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bushixiucai/urmail/plugins/telegram-bot/bot"
+	"github.com/urApps-app/urmail-plugin-telegram-bot/bot"
 )
 
 type mockHostPlatform struct {
