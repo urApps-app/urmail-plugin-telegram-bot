@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "publisher": "urmail-official",
   "description": "Official urMail.cn Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "license": "AGPL-3.0",
@@ -81,7 +81,28 @@
     }
   ],
   "hooks": [],
-  "ui_slots": [],
+  "ui_slots": [
+    {
+      "id": "telegram_app",
+      "slot": "workspace.app@1",
+      "kind": "iframe_panel",
+      "label_key": "plugin.telegram.slot.app",
+      "title_key": "plugin.telegram.slot.app_title",
+      "icon": "send",
+      "path": "static/index.html?slot=app",
+      "sandbox": ["allow-scripts"]
+    },
+    {
+      "id": "telegram_settings_nav",
+      "slot": "workspace.settings.nav@1",
+      "kind": "iframe_panel",
+      "label_key": "plugin.telegram.slot.settings_nav",
+      "title_key": "plugin.telegram.slot.settings_nav_title",
+      "icon": "send",
+      "path": "static/index.html?slot=settings.nav",
+      "sandbox": ["allow-scripts"]
+    }
+  ],
   "config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Telegram Bot Configuration",
