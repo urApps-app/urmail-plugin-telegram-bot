@@ -445,24 +445,12 @@ func TestWASMPlugin_PollingTick(t *testing.T) {
 	}
 }
 
-func TestWASMPlugin_LinkCodeUsesCoreBindTokens(t *testing.T) {
+func TestWASMPlugin_LinkCodeRequiresUserAuthenticatedCoreEndpoint(t *testing.T) {
 	ctx := context.Background()
 	plat := newMockHostPlatform()
 	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
 		if req.Method == "POST" && req.Path == "/api/plugin/v1/bind-tokens" {
-			raw, _ := base64.StdEncoding.DecodeString(req.BodyB64)
-			var body map[string]any
-			_ = json.Unmarshal(raw, &body)
-			if body["mailbox_id"] != float64(42) {
-				t.Fatalf("expected mailbox_id=42, got %v", body["mailbox_id"])
-			}
-			return bot.HostAPICallResponse{
-				Status: 200,
-				BodyB64: b64JSON(map[string]any{
-					"token":              "bind_tok_real_123",
-					"expires_in_seconds": 900,
-				}),
-			}, nil
+			t.Fatalf("unexpected plugin client_credentials call to /api/plugin/v1/bind-tokens")
 		}
 		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
 	}
@@ -482,39 +470,22 @@ func TestWASMPlugin_LinkCodeUsesCoreBindTokens(t *testing.T) {
 		Path:    "/link-code",
 		Headers: map[string]string{"X-Urmail-Mailbox-ID": "42"},
 	})
-	if resp.Status != 200 {
-		t.Fatalf("expected 200, got %d (%s)", resp.Status, resp.BodyB64)
+	if resp.Status != 403 {
+		t.Fatalf("expected 403 BIND_TOKEN_USER_AUTH_REQUIRED, got %d (%s)", resp.Status, resp.BodyB64)
 	}
 	rawBody, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
 	var out map[string]any
 	_ = json.Unmarshal(rawBody, &out)
-	if out["code"] != "bind_tok_real_123" {
-		t.Fatalf("expected code=bind_tok_real_123, got %v", out["code"])
+	if out["code"] != "BIND_TOKEN_USER_AUTH_REQUIRED" {
+		t.Fatalf("expected code=BIND_TOKEN_USER_AUTH_REQUIRED, got %v", out["code"])
 	}
-	if out["deep_link"] != "https://t.me/urmail_test_bot?start=bind_bind_tok_real_123" {
-		t.Fatalf("unexpected deep_link: %v", out["deep_link"])
-	}
-	if _, ok, _ := plat.KVGet(ctx, "link_code:bind_tok_real_123"); ok {
-		t.Fatalf("did not expect dead link_code KV entry")
+	if out["action_endpoint"] != "/api/v1/mailbox/connected-apps/telegram-bot/bind-token" {
+		t.Fatalf("unexpected action_endpoint: %v", out["action_endpoint"])
 	}
 
-	// Graceful error when Core /api/plugin/v1/bind-tokens fails
-	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
-		if req.Method == "POST" && req.Path == "/api/plugin/v1/bind-tokens" {
-			return bot.HostAPICallResponse{
-				Status:  503,
-				BodyB64: b64JSON(map[string]any{"error": "core unavailable"}),
-			}, nil
-		}
-		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
-	}
-	errResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "POST",
-		Path:    "/link-code",
-		Headers: map[string]string{"X-Urmail-Mailbox-ID": "42"},
-	})
-	if errResp.Status != 502 {
-		t.Fatalf("expected 502 when core bind-tokens fails, got %d", errResp.Status)
+	backend := bot.NewHostAPIBackend(plat)
+	if _, err := backend.CreateBindToken(ctx, 42); err == nil || !strings.Contains(err.Error(), "BIND_TOKEN_USER_AUTH_REQUIRED") {
+		t.Fatalf("expected CreateBindToken to reject plugin client_credentials flow, got %v", err)
 	}
 }
 
@@ -632,5 +603,49 @@ func TestWASMPlugin_KVPreferencesAndDelivery(t *testing.T) {
 	}
 	if tgSentCount != 0 {
 		t.Fatalf("expected 0 Telegram notifications when KV prefs disable them, got %d", tgSentCount)
+	}
+}
+
+func TestWASMPluginWebhookFailsClosed(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Unconfigured / EnsureConfigured error -> 503 before decoding/dispatching.
+	platFail := newMockHostPlatform()
+	platFail.apiHandler = func(_ bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		return bot.HostAPICallResponse{Status: 500, BodyB64: b64JSON(map[string]string{"error": "boom"})}, nil
+	}
+	appFail, err := bot.NewWASMPlugin(platFail)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	resp503 := appFail.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/hooks/telegram/webhook",
+		BodyB64: b64JSON(map[string]any{"update_id": 1}),
+	})
+	if resp503.Status != 503 {
+		t.Fatalf("expected 503 when EnsureConfigured fails, got %d", resp503.Status)
+	}
+
+	// 2. Configured without webhook secret -> 401 before decoding/dispatching.
+	platNoSecret := newMockHostPlatform()
+	appNoSecret, err := bot.NewWASMPlugin(platNoSecret)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	cfgBytes, _ := json.Marshal(bot.PluginConfigData{
+		BotToken: "123:abc",
+		Mode:     "webhook",
+	})
+	if err := appNoSecret.OnConfigChanged(ctx, cfgBytes); err != nil {
+		t.Fatalf("OnConfigChanged: %v", err)
+	}
+	resp401 := appNoSecret.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/hooks/telegram/webhook",
+		BodyB64: b64JSON(map[string]any{"update_id": 1}),
+	})
+	if resp401.Status != 401 {
+		t.Fatalf("expected 401 when webhook secret is empty, got %d", resp401.Status)
 	}
 }

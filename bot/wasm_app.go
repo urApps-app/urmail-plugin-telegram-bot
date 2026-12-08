@@ -297,26 +297,15 @@ func (p *WASMPlugin) handleMailboxStatus(ctx context.Context, req PluginHTTPRequ
 	})
 }
 
-func (p *WASMPlugin) handleMailboxLinkCode(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+func (p *WASMPlugin) handleMailboxLinkCode(_ context.Context, req PluginHTTPRequest) PluginHTTPResponse {
 	mailboxID := mailboxIDFromHeaders(req.Headers)
 	if mailboxID <= 0 {
 		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
 	}
-	res, err := p.backend.CreateBindToken(ctx, mailboxID)
-	if err != nil {
-		return jsonResp(502, map[string]string{"error": err.Error()})
-	}
-	cfg, _ := p.backend.LoadCachedConfig(ctx)
-	deepLink := ""
-	if cfg.BotUsername != "" {
-		deepLink = "https://t.me/" + strings.TrimPrefix(cfg.BotUsername, "@") + "?start=bind_" + res.Token
-	}
-	return jsonResp(200, map[string]any{
-		"code":               res.Token,
-		"bot_username":       cfg.BotUsername,
-		"deep_link":          deepLink,
-		"expires_in_seconds": res.ExpiresInSeconds,
-		"expires_at":         res.ExpiresAt,
+	return jsonResp(403, map[string]any{
+		"code":            "BIND_TOKEN_USER_AUTH_REQUIRED",
+		"error":           "bind tokens must be issued by user-authenticated /api/v1/mailbox/connected-apps/telegram-bot/bind-token",
+		"action_endpoint": "/api/v1/mailbox/connected-apps/telegram-bot/bind-token",
 	})
 }
 
@@ -367,11 +356,16 @@ func (p *WASMPlugin) handleMailboxPreferences(ctx context.Context, req PluginHTT
 }
 
 func (p *WASMPlugin) handleWebhook(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
-	if secret := p.bot.currentWebhookSecret(); secret != "" {
-		got := headerIgnoreCase(req.Headers, "X-Telegram-Bot-Api-Secret-Token")
-		if !constantTimeEqualStr(got, secret) {
-			return jsonResp(401, map[string]string{"error": "UNAUTHORIZED"})
-		}
+	if err := p.EnsureConfigured(ctx); err != nil {
+		return jsonResp(503, map[string]string{"error": "BOT_NOT_CONFIGURED"})
+	}
+	secret := p.bot.currentWebhookSecret()
+	if secret == "" {
+		return jsonResp(401, map[string]string{"error": "WEBHOOK_SECRET_NOT_CONFIGURED"})
+	}
+	got := headerIgnoreCase(req.Headers, "X-Telegram-Bot-Api-Secret-Token")
+	if !constantTimeEqualStr(got, secret) {
+		return jsonResp(401, map[string]string{"error": "UNAUTHORIZED"})
 	}
 	var upd TelegramUpdate
 	if err := decodeJSONBody(req.BodyB64, &upd); err != nil {

@@ -680,22 +680,8 @@ type BindTokenCreateResult struct {
 	ExpiresInSeconds int64  `json:"expires_in_seconds,omitempty"`
 }
 
-func (b *HostAPIBackend) CreateBindToken(ctx context.Context, mailboxID int64) (BindTokenCreateResult, error) {
-	var res BindTokenCreateResult
-	payload := map[string]any{
-		"mailbox_id": mailboxID,
-	}
-	if _, err := b.doAPI(ctx, "POST", "/api/plugin/v1/bind-tokens", payload, &res); err != nil {
-		return BindTokenCreateResult{}, err
-	}
-	res.Token = strings.TrimSpace(res.Token)
-	if res.Token == "" {
-		return BindTokenCreateResult{}, fmt.Errorf("core returned empty bind token")
-	}
-	if res.ExpiresInSeconds <= 0 {
-		res.ExpiresInSeconds = 900
-	}
-	return res, nil
+func (b *HostAPIBackend) CreateBindToken(_ context.Context, _ int64) (BindTokenCreateResult, error) {
+	return BindTokenCreateResult{}, fmt.Errorf("BIND_TOKEN_USER_AUTH_REQUIRED: bind tokens must be issued by user-authenticated /api/v1/mailbox/connected-apps/telegram-bot/bind-token")
 }
 
 func (b *HostAPIBackend) PreviewBindToken(ctx context.Context, token string) (BindPreviewResult, error) {
