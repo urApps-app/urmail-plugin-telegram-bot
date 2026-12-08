@@ -253,4 +253,48 @@ func onConfigChanged() (rc int32) {
 	return plugingo.OutputJSON(plugingo.StatusResponse{OK: true})
 }
 
+//go:wasmexport on_activate
+func onActivate() (rc int32) {
+	return handleLifecycle(func(ctx context.Context, app *bot.WASMPlugin, req bot.PluginLifecycleRequest) error {
+		return app.OnActivate(ctx, req)
+	})
+}
+
+//go:wasmexport on_deactivate
+func onDeactivate() (rc int32) {
+	return handleLifecycle(func(ctx context.Context, app *bot.WASMPlugin, req bot.PluginLifecycleRequest) error {
+		return app.OnDeactivate(ctx, req)
+	})
+}
+
+//go:wasmexport on_uninstall
+func onUninstall() (rc int32) {
+	return handleLifecycle(func(ctx context.Context, app *bot.WASMPlugin, req bot.PluginLifecycleRequest) error {
+		return app.OnUninstall(ctx, req)
+	})
+}
+
+func handleLifecycle(fn func(context.Context, *bot.WASMPlugin, bot.PluginLifecycleRequest) error) (rc int32) {
+	defer func() {
+		if r := recover(); r != nil {
+			rc = plugingo.OutputJSON(bot.PluginLifecycleResponse{OK: false, Error: "panic"})
+		}
+	}()
+	var req bot.PluginLifecycleRequest
+	raw := plugingo.InputBytes()
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return plugingo.OutputJSON(bot.PluginLifecycleResponse{OK: false, Error: err.Error()})
+		}
+	}
+	app, err := getPlugin()
+	if err != nil {
+		return plugingo.OutputJSON(bot.PluginLifecycleResponse{OK: false, Error: err.Error()})
+	}
+	if err := fn(context.Background(), app, req); err != nil {
+		return plugingo.OutputJSON(bot.PluginLifecycleResponse{OK: false, Error: err.Error()})
+	}
+	return plugingo.OutputJSON(bot.PluginLifecycleResponse{OK: true})
+}
+
 func main() {}

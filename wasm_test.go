@@ -38,10 +38,16 @@ func TestManifest(t *testing.T) {
 	}
 
 	var manifest struct {
-		ID        string `json:"id"`
-		Version   string `json:"version"`
-		Kind      string `json:"kind"`
-		Publisher string `json:"publisher"`
+		ID           string `json:"id"`
+		Version      string `json:"version"`
+		Kind         string `json:"kind"`
+		Publisher    string `json:"publisher"`
+		NavPlacement string `json:"nav_placement"`
+		HomeWidgets  []struct {
+			ID             string          `json:"id"`
+			DefaultEnabled *bool           `json:"default_enabled"`
+			ConfigSchema   json.RawMessage `json:"config_schema"`
+		} `json:"home_widgets"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse manifest.json: %v", err)
@@ -50,14 +56,26 @@ func TestManifest(t *testing.T) {
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
-	if manifest.Version == "" {
-		t.Error("manifest.version must not be empty")
+	if manifest.Version != "2.5.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.5.0")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
 	}
 	if manifest.Publisher != "urmail-official" {
 		t.Errorf("manifest.publisher = %q, want %q", manifest.Publisher, "urmail-official")
+	}
+	if manifest.NavPlacement != "settings_only" {
+		t.Errorf("manifest.nav_placement = %q, want %q", manifest.NavPlacement, "settings_only")
+	}
+	if len(manifest.HomeWidgets) == 0 || manifest.HomeWidgets[0].ID != "telegram_link_status" {
+		t.Fatalf("expected telegram_link_status home_widget, got %+v", manifest.HomeWidgets)
+	}
+	if manifest.HomeWidgets[0].DefaultEnabled == nil || !*manifest.HomeWidgets[0].DefaultEnabled {
+		t.Errorf("expected home_widgets[0].default_enabled = true")
+	}
+	if len(manifest.HomeWidgets[0].ConfigSchema) == 0 {
+		t.Errorf("expected home_widgets[0].config_schema to be non-empty")
 	}
 }
 
@@ -100,6 +118,25 @@ func TestI18nConsistency(t *testing.T) {
 		}
 		if _, ok := enMap[k]; !ok {
 			t.Errorf("%s: missing key %q present in %s", enPath, k, zhPath)
+		}
+	}
+
+	requiredKeys := []string{
+		"plugin.telegram.action.test",
+		"plugin.telegram.action.test.failed",
+		"plugin.telegram.action.test.missing_token",
+		"plugin.telegram.action.test.ok",
+		"plugin.telegram.action.test.webhook_failed",
+		"plugin.telegram_bot.slot.app",
+		"plugin.telegram-bot.widget.title",
+		"plugin.telegram-bot.widget.hide_when_linked",
+	}
+	for _, k := range requiredKeys {
+		if enMap[k] == "" {
+			t.Errorf("%s: missing required key %q", enPath, k)
+		}
+		if zhMap[k] == "" {
+			t.Errorf("%s: missing required key %q", zhPath, k)
 		}
 	}
 }

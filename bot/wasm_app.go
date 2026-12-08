@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,19 @@ type PluginTickRequest struct {
 type PluginActionRequest struct {
 	ActionID string          `json:"action_id"`
 	Params   json.RawMessage `json:"params,omitempty"`
+}
+
+// PluginLifecycleRequest mirrors sdk/plugin-go.LifecycleEventRequest.
+type PluginLifecycleRequest struct {
+	Event     string `json:"event"`
+	PurgeData bool   `json:"purge_data,omitempty"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+// PluginLifecycleResponse mirrors sdk/plugin-go.LifecycleEventResponse.
+type PluginLifecycleResponse struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
 }
 
 // PluginActionResponse mirrors sdk/plugin-go.ActionResponse.
@@ -152,9 +166,10 @@ func (p *WASMPlugin) OnConfigChanged(ctx context.Context, rawConfig []byte) erro
 // HandleHTTP handles the handle_http WASM export.
 func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
 	_ = p.EnsureConfigured(ctx)
+	pathOnly, _, _ := strings.Cut(req.Path, "?")
 
 	switch {
-	case req.Method == "GET" && req.Path == "/healthz":
+	case req.Method == "GET" && pathOnly == "/healthz":
 		configured, mode := p.bot.StatusSnapshot()
 		return jsonResp(200, map[string]any{
 			"status":     "ok",
@@ -163,31 +178,31 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) Plug
 			"mode":       mode,
 		})
 
-	case req.Method == "POST" && (req.Path == "/hooks/telegram/webhook" || req.Path == "/telegram/webhook"):
+	case req.Method == "POST" && (pathOnly == "/hooks/telegram/webhook" || pathOnly == "/telegram/webhook"):
 		return p.handleWebhook(ctx, req)
 
-	case strings.HasPrefix(req.Path, tgAppAPIPrefix):
+	case strings.HasPrefix(pathOnly, tgAppAPIPrefix):
 		return p.miniApp.Handle(ctx, req)
 
-	case req.Method == "GET" && req.Path == "/status":
+	case req.Method == "GET" && pathOnly == "/status":
 		return p.handleMailboxStatus(ctx, req)
 
-	case req.Method == "GET" && req.Path == "/widget":
+	case req.Method == "GET" && pathOnly == "/widget":
 		return p.handleMailboxWidget(ctx, req)
 
-	case req.Method == "POST" && req.Path == "/link-code":
+	case req.Method == "POST" && pathOnly == "/link-code":
 		return p.handleMailboxLinkCode(ctx, req)
 
-	case req.Method == "POST" && req.Path == "/unlink":
+	case req.Method == "POST" && pathOnly == "/unlink":
 		return p.handleMailboxUnlinkAll(ctx, req)
 
-	case req.Method == "DELETE" && strings.HasPrefix(req.Path, "/links/"):
+	case req.Method == "DELETE" && strings.HasPrefix(pathOnly, "/links/"):
 		return p.handleMailboxUnlink(ctx, req)
 
-	case req.Method == "GET" && req.Path == "/preferences":
+	case req.Method == "GET" && pathOnly == "/preferences":
 		return p.handleGetMailboxPreferences(ctx, req)
 
-	case (req.Method == "PATCH" || req.Method == "PUT") && req.Path == "/preferences":
+	case (req.Method == "PATCH" || req.Method == "PUT") && pathOnly == "/preferences":
 		return p.handleMailboxPreferences(ctx, req)
 	}
 
@@ -206,6 +221,35 @@ func mailboxIDFromHeaders(headers map[string]string) int64 {
 	return id
 }
 
+type widgetConfig struct {
+	HideWhenLinked bool `json:"hide_when_linked"`
+}
+
+func parseWidgetConfig(req PluginHTTPRequest) widgetConfig {
+	rawQuery := req.Query
+	if rawQuery == "" {
+		if _, after, ok := strings.Cut(req.Path, "?"); ok {
+			rawQuery = after
+		}
+	}
+	if rawQuery == "" {
+		return widgetConfig{}
+	}
+	vals, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return widgetConfig{}
+	}
+	rawCfg := strings.TrimSpace(vals.Get("config"))
+	if rawCfg == "" {
+		return widgetConfig{}
+	}
+	var cfg widgetConfig
+	if err := json.Unmarshal([]byte(rawCfg), &cfg); err != nil {
+		return widgetConfig{}
+	}
+	return cfg
+}
+
 func (p *WASMPlugin) handleMailboxWidget(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
 	mailboxID := mailboxIDFromHeaders(req.Headers)
 	if mailboxID <= 0 {
@@ -217,6 +261,12 @@ func (p *WASMPlugin) handleMailboxWidget(ctx context.Context, req PluginHTTPRequ
 	var bindings []MailboxBinding
 	if err == nil {
 		bindings = dctx.MailboxBindings
+	}
+	wcfg := parseWidgetConfig(req)
+	if wcfg.HideWhenLinked && len(bindings) > 0 {
+		return jsonResp(200, map[string]any{
+			"visible": false,
+		})
 	}
 	value := "Not Linked"
 	badge := "Unlinked"
@@ -521,5 +571,44 @@ func (p *WASMPlugin) OnAction(ctx context.Context, req PluginActionRequest) Plug
 			OK:    false,
 			Error: fmt.Sprintf("unknown action: %s", req.ActionID),
 		}
+	}
+}
+
+// OnActivate handles the on_activate WASM export.
+func (p *WASMPlugin) OnActivate(ctx context.Context, _ PluginLifecycleRequest) error {
+	if err := p.EnsureConfigured(ctx); err != nil {
+		p.platform.Log("warn", "telegram-bot on_activate ensure configured failed", map[string]any{"error": err.Error()})
+	}
+	return nil
+}
+
+// OnDeactivate handles the on_deactivate WASM export.
+// Best-effort deletes any active Telegram webhook when a bot token is configured.
+func (p *WASMPlugin) OnDeactivate(ctx context.Context, _ PluginLifecycleRequest) error {
+	p.bestEffortDeleteWebhook(ctx)
+	return nil
+}
+
+// OnUninstall handles the on_uninstall WASM export.
+// Best-effort deletes any active Telegram webhook when a bot token is configured.
+func (p *WASMPlugin) OnUninstall(ctx context.Context, _ PluginLifecycleRequest) error {
+	p.bestEffortDeleteWebhook(ctx)
+	return nil
+}
+
+func (p *WASMPlugin) bestEffortDeleteWebhook(ctx context.Context) {
+	if err := p.EnsureConfigured(ctx); err != nil {
+		p.platform.Log("warn", "telegram-bot lifecycle ensure configured failed", map[string]any{"error": err.Error()})
+	}
+	rc, err := p.backend.GetRuntimeConfig(ctx)
+	if err != nil {
+		p.platform.Log("warn", "telegram-bot lifecycle get runtime config failed", map[string]any{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(rc.BotToken) == "" {
+		return
+	}
+	if err := p.tg.DeleteWebhook(ctx, rc.BotToken); err != nil {
+		p.platform.Log("warn", "telegram-bot lifecycle deleteWebhook failed", map[string]any{"error": err.Error()})
 	}
 }

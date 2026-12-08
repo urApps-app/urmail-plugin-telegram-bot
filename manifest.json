@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "publisher": "urmail-official",
   "description": "Official urMail.cn Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "license": "AGPL-3.0",
@@ -81,6 +81,7 @@
     }
   ],
   "hooks": [],
+  "nav_placement": "settings_only",
   "ui_slots": [
     {
       "id": "telegram_app",
@@ -120,7 +121,19 @@
       "icon": "send",
       "size": "1x1",
       "kind": "declarative",
-      "rpc_path": "/widget"
+      "rpc_path": "/widget",
+      "default_enabled": true,
+      "config_schema": {
+        "type": "object",
+        "properties": {
+          "hide_when_linked": {
+            "type": "boolean",
+            "title": "Hide widget once linked",
+            "title_key": "plugin.telegram-bot.widget.hide_when_linked",
+            "default": false
+          }
+        }
+      }
     }
   ],
   "user_settings_schema": {

@@ -649,3 +649,162 @@ func TestWASMPluginWebhookFailsClosed(t *testing.T) {
 		t.Fatalf("expected 401 when webhook secret is empty, got %d", resp401.Status)
 	}
 }
+
+func TestWASMPluginWidget_HideWhenLinked(t *testing.T) {
+	ctx := context.Background()
+	plat := newMockHostPlatform()
+	linked := true
+	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		if strings.HasPrefix(req.Path, "/api/plugin/v1/links") {
+			var links []bot.HostAccountLink
+			if linked {
+				links = []bot.HostAccountLink{{
+					ID:              1,
+					MailboxID:       42,
+					ExternalSubject: "999",
+					ExternalChatID:  "999",
+					Preferences: map[string]any{
+						"telegram_username": "alice_tg",
+						"notify_enabled":    true,
+					},
+				}}
+			}
+			return bot.HostAPICallResponse{
+				Status: 200,
+				BodyB64: b64JSON(map[string]any{
+					"links": links,
+				}),
+			}, nil
+		}
+		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
+	}
+
+	app, err := bot.NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	cfgBytes, _ := json.Marshal(bot.PluginConfigData{
+		BotToken:    "123:abc",
+		BotUsername: "urmail_test_bot",
+	})
+	if err := app.OnConfigChanged(ctx, cfgBytes); err != nil {
+		t.Fatalf("OnConfigChanged: %v", err)
+	}
+
+	headers := map[string]string{"X-Urmail-Mailbox-ID": "42"}
+
+	// 1. Linked + hide_when_linked=true -> visible: false
+	resp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "GET",
+		Path:    "/widget",
+		Query:   "config=" + url.QueryEscape(`{"hide_when_linked":true}`),
+		Headers: headers,
+	})
+	if resp.Status != 200 {
+		t.Fatalf("expected 200, got %d", resp.Status)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("unmarshal widget response: %v", err)
+	}
+	if vis, ok := body["visible"].(bool); !ok || vis {
+		t.Fatalf("expected visible=false when hide_when_linked=true and linked, got %v", body)
+	}
+
+	// 2. Linked + hide_when_linked=false -> normal widget payload
+	resp = app.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "GET",
+		Path:    "/widget",
+		Query:   "config=" + url.QueryEscape(`{"hide_when_linked":false}`),
+		Headers: headers,
+	})
+	if resp.Status != 200 {
+		t.Fatalf("expected 200, got %d", resp.Status)
+	}
+	raw, _ = base64.StdEncoding.DecodeString(resp.BodyB64)
+	body = nil
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("unmarshal widget response: %v", err)
+	}
+	if body["value"] != "@alice_tg" {
+		t.Fatalf("expected value=@alice_tg, got %v", body)
+	}
+
+	// 3. Unlinked + hide_when_linked=true -> normal widget payload (still visible)
+	linked = false
+	resp = app.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "GET",
+		Path:    "/widget",
+		Query:   "config=" + url.QueryEscape(`{"hide_when_linked":true}`),
+		Headers: headers,
+	})
+	if resp.Status != 200 {
+		t.Fatalf("expected 200, got %d", resp.Status)
+	}
+	raw, _ = base64.StdEncoding.DecodeString(resp.BodyB64)
+	body = nil
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("unmarshal widget response: %v", err)
+	}
+	if body["value"] != "Not Linked" {
+		t.Fatalf("expected value=Not Linked when unlinked, got %v", body)
+	}
+}
+
+func TestWASMPluginLifecycle_BestEffortDeleteWebhook(t *testing.T) {
+	ctx := context.Background()
+	plat := newMockHostPlatform()
+	var deleteCalls int
+	var failDelete bool
+	plat.httpHandler = func(req bot.HostHTTPRequest) (bot.HostHTTPResponse, error) {
+		if strings.HasSuffix(req.URL, "/deleteWebhook") {
+			deleteCalls++
+			if failDelete {
+				return bot.HostHTTPResponse{Status: 500, BodyB64: b64JSON(map[string]any{"ok": false, "description": "upstream error"})}, nil
+			}
+		}
+		return bot.HostHTTPResponse{Status: 200, BodyB64: b64JSON(map[string]any{"ok": true, "result": true})}, nil
+	}
+
+	app, err := bot.NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+
+	// Without bot token, OnDeactivate / OnUninstall must not call deleteWebhook.
+	if err := app.OnActivate(ctx, bot.PluginLifecycleRequest{Event: "on_activate"}); err != nil {
+		t.Fatalf("OnActivate: %v", err)
+	}
+	if err := app.OnDeactivate(ctx, bot.PluginLifecycleRequest{Event: "on_deactivate"}); err != nil {
+		t.Fatalf("OnDeactivate without token: %v", err)
+	}
+	if deleteCalls != 0 {
+		t.Fatalf("expected 0 deleteWebhook calls without token, got %d", deleteCalls)
+	}
+
+	// Configure bot token.
+	cfgBytes, _ := json.Marshal(bot.PluginConfigData{
+		BotToken: "123:abc",
+		Mode:     "webhook",
+	})
+	if err := app.OnConfigChanged(ctx, cfgBytes); err != nil {
+		t.Fatalf("OnConfigChanged: %v", err)
+	}
+
+	if err := app.OnDeactivate(ctx, bot.PluginLifecycleRequest{Event: "on_deactivate"}); err != nil {
+		t.Fatalf("OnDeactivate: %v", err)
+	}
+	if deleteCalls != 1 {
+		t.Fatalf("expected 1 deleteWebhook call after OnDeactivate, got %d", deleteCalls)
+	}
+
+	// Even when deleteWebhook fails, OnUninstall must still succeed (best-effort).
+	failDelete = true
+	if err := app.OnUninstall(ctx, bot.PluginLifecycleRequest{Event: "on_uninstall", PurgeData: true}); err != nil {
+		t.Fatalf("OnUninstall best-effort failed: %v", err)
+	}
+	if deleteCalls != 2 {
+		t.Fatalf("expected 2 deleteWebhook calls after OnUninstall, got %d", deleteCalls)
+	}
+}
