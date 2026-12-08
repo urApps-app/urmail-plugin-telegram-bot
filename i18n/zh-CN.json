@@ -34,7 +34,7 @@
   "plugin.telegram.action.test.failed": "Telegram Bot 连接测试失败",
   "plugin.telegram.action.test.missing_token": "尚未配置 Bot Token",
   "plugin.telegram.action.test.webhook_failed": "Webhook 同步失败",
-  "plugin.telegram.slot.app": "Telegram 机器人",
+  "plugin.telegram.slot.app": "Telegram",
   "plugin.telegram.slot.app_title": "Telegram 机器人绑定",
   "plugin.telegram.slot.settings_nav": "Telegram 机器人",
   "plugin.telegram.slot.settings_nav_title": "Telegram 机器人绑定与通知设置",
