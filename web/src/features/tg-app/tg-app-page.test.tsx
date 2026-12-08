@@ -81,7 +81,7 @@ describe("TgAppPage", () => {
             kind: "mailbox",
             confirm_token: "confirm_123",
             mailbox_id: 1,
-            mailbox_address: "tiger@urmail.cn",
+            mailbox_address: "alice@example.com",
             expires_at: "2026-12-05T16:35:00Z",
           }),
           { status: 200 },
@@ -95,7 +95,7 @@ describe("TgAppPage", () => {
               id: 10,
               tenant_id: 1,
               mailbox_id: 1,
-              mailbox_address: "tiger@urmail.cn",
+              mailbox_address: "alice@example.com",
               telegram_chat_id: 5131924767,
               locale: "zh-CN",
               is_default: true,
@@ -110,7 +110,7 @@ describe("TgAppPage", () => {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
-            mailbox_address: "tiger@urmail.cn",
+            mailbox_address: "alice@example.com",
             folder: "INBOX",
             total: 1,
             has_more: false,
@@ -118,7 +118,7 @@ describe("TgAppPage", () => {
               {
                 uid: 99,
                 subject: "Welcome to urMail",
-                from: "support@urmail.cn",
+                from: "support@example.com",
                 unread: true,
                 flagged: false,
                 has_attachments: false,
@@ -149,7 +149,7 @@ describe("TgAppPage", () => {
     await waitFor(() => {
       expect(screen.getByText("确认绑定以下账号")).toBeTruthy();
     });
-    expect(screen.getByText("tiger@urmail.cn")).toBeTruthy();
+    expect(screen.getByText("alice@example.com")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "确认绑定" }));
 
@@ -174,7 +174,7 @@ describe("TgAppPage", () => {
                 id: 10,
                 tenant_id: 1,
                 mailbox_id: 1,
-                mailbox_address: "tiger@urmail.cn",
+                mailbox_address: "alice@example.com",
                 telegram_chat_id: 5131924767,
                 locale: "zh-CN",
                 is_default: true,
@@ -196,7 +196,7 @@ describe("TgAppPage", () => {
             uid: 99,
             uid_validity: 1,
             subject: "Unread Notice",
-            from: [{ email: "support@urmail.cn" }],
+            from: [{ email: "support@example.com" }],
             text: "Hello body",
             unread: false,
             flagged: false,
@@ -208,7 +208,7 @@ describe("TgAppPage", () => {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
-            mailbox_address: "tiger@urmail.cn",
+            mailbox_address: "alice@example.com",
             folder: "INBOX",
             total: 1,
             has_more: false,
@@ -216,7 +216,7 @@ describe("TgAppPage", () => {
               {
                 uid: 99,
                 subject: "Unread Notice",
-                from: "support@urmail.cn",
+                from: "support@example.com",
                 unread: true,
                 flagged: false,
                 has_attachments: false,
@@ -334,7 +334,7 @@ describe("TgAppPage", () => {
                   id: 10,
                   tenant_id: 1,
                   mailbox_id: 1,
-                  mailbox_address: "a@urmail.cn",
+                  mailbox_address: "a@example.com",
                   telegram_chat_id: 5131924767,
                   locale: "zh-CN",
                   is_default: true,
@@ -345,7 +345,7 @@ describe("TgAppPage", () => {
                   id: 11,
                   tenant_id: 1,
                   mailbox_id: 2,
-                  mailbox_address: "b@urmail.cn",
+                  mailbox_address: "b@example.com",
                   telegram_chat_id: 5131924767,
                   locale: "zh-CN",
                   is_default: false,
@@ -368,7 +368,7 @@ describe("TgAppPage", () => {
                 {
                   uid: 101,
                   mailbox_id: 1,
-                  mailbox_address: "a@urmail.cn",
+                  mailbox_address: "a@example.com",
                   folder: "INBOX",
                   subject: "Unified Alpha",
                   from: "alice@example.com",
@@ -380,7 +380,7 @@ describe("TgAppPage", () => {
                 {
                   uid: 202,
                   mailbox_id: 2,
-                  mailbox_address: "b@urmail.cn",
+                  mailbox_address: "b@example.com",
                   folder: "INBOX",
                   subject: "Unified Beta",
                   from: "bob@example.com",
@@ -407,7 +407,7 @@ describe("TgAppPage", () => {
           return new Response(
             JSON.stringify({
               mailbox_id: 1,
-              mailbox_address: "a@urmail.cn",
+              mailbox_address: "a@example.com",
               folder: "INBOX",
               total: 1,
               has_more: false,
@@ -415,7 +415,7 @@ describe("TgAppPage", () => {
                 {
                   uid: 101,
                   mailbox_id: 1,
-                  mailbox_address: "a@urmail.cn",
+                  mailbox_address: "a@example.com",
                   folder: "INBOX",
                   subject: "Single Box Mail",
                   from: "alice@example.com",
@@ -492,7 +492,7 @@ describe("TgAppPage", () => {
                 id: 10,
                 tenant_id: 1,
                 mailbox_id: 1,
-                mailbox_address: "tiger@urmail.cn",
+                mailbox_address: "alice@example.com",
                 telegram_chat_id: 5131924767,
                 locale: "zh-CN",
                 is_default: true,
@@ -538,7 +538,7 @@ describe("TgAppPage", () => {
             reply_to: [
               { name: "Thread Reply", email: "reply+123@reply.github.com" },
             ],
-            to: [{ email: "tiger@urmail.cn" }],
+            to: [{ email: "alice@example.com" }],
             text: "Issue updated",
             unread: false,
             flagged: false,
@@ -550,7 +550,7 @@ describe("TgAppPage", () => {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
-            mailbox_address: "tiger@urmail.cn",
+            mailbox_address: "alice@example.com",
             folder: "Sent",
             total: 1,
             has_more: false,
@@ -558,7 +558,7 @@ describe("TgAppPage", () => {
               {
                 uid: 300,
                 subject: "Sent Proposal",
-                from: "tiger@urmail.cn",
+                from: "alice@example.com",
                 to: "Client Bob <bob@client.com>",
                 unread: false,
                 flagged: false,
@@ -572,7 +572,7 @@ describe("TgAppPage", () => {
       return new Response(
         JSON.stringify({
           mailbox_id: 1,
-          mailbox_address: "tiger@urmail.cn",
+          mailbox_address: "alice@example.com",
           folder: "INBOX",
           total: 2,
           has_more: false,
@@ -668,7 +668,7 @@ describe("TgAppPage", () => {
                   id: 10,
                   tenant_id: 1,
                   mailbox_id: 1,
-                  mailbox_address: "tiger@urmail.cn",
+                  mailbox_address: "alice@example.com",
                   telegram_chat_id: 5131924767,
                   locale: "zh-CN",
                   is_default: true,
@@ -740,7 +740,7 @@ describe("TgAppPage", () => {
               uid_validity: 1,
               subject: "Newsletter",
               from: [{ name: "News", email: "news@example.com" }],
-              to: [{ email: "tiger@urmail.cn" }],
+              to: [{ email: "alice@example.com" }],
               text: "Plain news",
               html: "<p>Hello</p>",
               has_remote_images: true,
@@ -760,7 +760,7 @@ describe("TgAppPage", () => {
               uid: 401,
               uid_validity: 1,
               subject: "Draft Subject",
-              from: [{ email: "tiger@urmail.cn" }],
+              from: [{ email: "alice@example.com" }],
               to: [{ email: "friend@example.com" }],
               text: "Draft body text",
               unread: false,
@@ -773,7 +773,7 @@ describe("TgAppPage", () => {
           return new Response(
             JSON.stringify({
               mailbox_id: 1,
-              mailbox_address: "tiger@urmail.cn",
+              mailbox_address: "alice@example.com",
               folder: "Drafts",
               total: 1,
               has_more: false,
@@ -781,7 +781,7 @@ describe("TgAppPage", () => {
                 {
                   uid: 401,
                   subject: "Draft Subject",
-                  from: "tiger@urmail.cn",
+                  from: "alice@example.com",
                   to: "friend@example.com",
                   unread: false,
                   flagged: false,
@@ -806,7 +806,7 @@ describe("TgAppPage", () => {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
-            mailbox_address: "tiger@urmail.cn",
+            mailbox_address: "alice@example.com",
             folder: "INBOX",
             total: 1,
             has_more: false,
@@ -927,7 +927,7 @@ describe("TgAppPage", () => {
                 id: 10,
                 tenant_id: 1,
                 mailbox_id: 1,
-                mailbox_address: "tiger@urmail.cn",
+                mailbox_address: "alice@example.com",
                 notify_enabled: true,
                 notify_filter: [],
               },
@@ -967,7 +967,7 @@ describe("TgAppPage", () => {
             uid: 99,
             subject: "SMART Alert",
             from: [{ name: "root", email: "root@pve.w" }],
-            to: [{ email: "tiger@urmail.cn" }],
+            to: [{ email: "alice@example.com" }],
             date: "2026-12-05T10:00:00Z",
             seen: true,
             flagged: false,
@@ -1065,7 +1065,7 @@ describe("TgAppPage", () => {
                 id: 10,
                 tenant_id: 1,
                 mailbox_id: 1,
-                mailbox_address: "tiger@urmail.cn",
+                mailbox_address: "alice@example.com",
                 notify_enabled: true,
                 notify_filter: [],
               },
@@ -1123,7 +1123,7 @@ describe("TgAppPage", () => {
                 id: 10,
                 tenant_id: 1,
                 mailbox_id: 1,
-                mailbox_address: "tiger@urmail.cn",
+                mailbox_address: "alice@example.com",
                 notify_enabled: true,
                 notify_filter: [],
               },
@@ -1163,7 +1163,7 @@ describe("TgAppPage", () => {
             uid: 77,
             subject: "Hilton Honors Promo",
             from: [{ name: "Hilton Honors", email: "noreply@h5.hilton.com" }],
-            to: [{ email: "tiger@urmail.cn" }],
+            to: [{ email: "alice@example.com" }],
             date: "2026-12-05T10:00:00Z",
             seen: true,
             flagged: false,

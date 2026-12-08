@@ -1,6 +1,6 @@
 {
   "plugin.telegram-bot.name": "Telegram Bot",
-  "plugin.telegram-bot.description": "官方 urMail.cn Telegram 机器人插件：实时新邮件通知、按需 AI 摘要、快捷操作、回复/撰写邮件、推送 2FA 审批、管理员告警及平台运维状态。",
+  "plugin.telegram-bot.description": "官方 urMail Telegram 机器人插件：实时新邮件通知、按需 AI 摘要、快捷操作、回复/撰写邮件、推送 2FA 审批、管理员告警及平台运维状态。",
   "plugin.telegram-bot.config.bot_token.title": "Bot Token",
   "plugin.telegram-bot.config.bot_token.description": "从 @BotFather 获取的平台级 Telegram Bot API 令牌。",
   "plugin.telegram-bot.config.bot_username.title": "机器人用户名",

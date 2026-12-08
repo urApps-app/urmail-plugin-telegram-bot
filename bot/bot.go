@@ -1,4 +1,4 @@
-// Package bot implements the official out-of-container urMail.cn Telegram Bot plugin.
+// Package bot implements the official out-of-container urMail Telegram Bot plugin.
 //
 // It operates as a single platform-wide Telegram Bot, communicating with urmaild
 // via internal HTTP APIs, enforcing tenant content delivery policies (defaulting
@@ -159,7 +159,7 @@ type pendingStateKV interface {
 	DeletePendingState(ctx context.Context, key string) error
 }
 
-// Bot implements the urMail.cn Telegram Bot command, callback, and event handlers.
+// Bot implements the urMail Telegram Bot command, callback, and event handlers.
 type Bot struct {
 	mu              sync.RWMutex
 	botToken        string

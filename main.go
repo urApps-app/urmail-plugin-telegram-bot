@@ -1,6 +1,6 @@
 //go:build wasip1
 
-// Package main is the WASM (wasip1) entrypoint for the urMail.cn Telegram Bot plugin.
+// Package main is the WASM (wasip1) entrypoint for the urMail Telegram Bot plugin.
 package main
 
 import (

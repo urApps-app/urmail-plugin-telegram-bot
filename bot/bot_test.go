@@ -1174,7 +1174,7 @@ func TestSecurityGatingAndMiniAppButtons(t *testing.T) {
 
 	b, err := bot.New(bot.Config{
 		BotToken:   "plat-tok",
-		MiniAppURL: "https://box.urmail.cn/tg-app",
+		MiniAppURL: "https://mail.example.com/tg-app",
 		Telegram:   tg,
 		Backend:    backend,
 	})
@@ -1237,7 +1237,7 @@ func TestStrictRoleBasedAuthorizationAndCallbacks(t *testing.T) {
 
 	b, err := bot.New(bot.Config{
 		BotToken:   "plat-tok",
-		MiniAppURL: "https://box.urmail.cn/tg-app",
+		MiniAppURL: "https://mail.example.com/tg-app",
 		Telegram:   tg,
 		Backend:    backend,
 	})
@@ -1394,7 +1394,7 @@ func TestHTMLEscapingHostileInputsAndHTTPClientWire(t *testing.T) {
 
 	b, err := bot.New(bot.Config{
 		BotToken:   "plat-tok",
-		MiniAppURL: "https://box.urmail.cn/tg-app",
+		MiniAppURL: "https://mail.example.com/tg-app",
 		Telegram:   tg,
 		Backend:    backend,
 	})
@@ -1534,7 +1534,7 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 
 	b, err := bot.New(bot.Config{
 		BotToken:   "plat-tok",
-		MiniAppURL: "https://box.urmail.cn/tg-app",
+		MiniAppURL: "https://mail.example.com/tg-app",
 		Telegram:   tg,
 		Backend:    backend,
 	})
@@ -1710,7 +1710,7 @@ func TestInboxUnreadToggleMailboxSwitcherAndNavigation(t *testing.T) {
 
 	b, err := bot.New(bot.Config{
 		BotToken:   "plat-tok",
-		MiniAppURL: "https://box.urmail.cn/tg-app",
+		MiniAppURL: "https://mail.example.com/tg-app",
 		Telegram:   tg,
 		Backend:    backend,
 	})
@@ -1869,7 +1869,7 @@ func TestNonCommandGuideCooldownAndGroupSilence(t *testing.T) {
 	clock := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	b, err := bot.New(bot.Config{
 		BotToken:   "plat-tok",
-		MiniAppURL: "https://box.urmail.cn/tg-app",
+		MiniAppURL: "https://mail.example.com/tg-app",
 		Telegram:   tg,
 		Backend:    backend,
 		Now:        func() time.Time { return clock },
@@ -2083,7 +2083,7 @@ func TestFlexStringDecodeFromUrmaildPayloads(t *testing.T) {
 			"id": 3,
 			"tenant_id": 1,
 			"mailbox_id": 1,
-			"mailbox_address": "tiger@urmail.cn",
+			"mailbox_address": "alice@example.com",
 			"telegram_chat_id": 5131924767,
 			"telegram_user_id": 5131924767,
 			"locale": "zh-CN",
@@ -2098,7 +2098,7 @@ func TestFlexStringDecodeFromUrmaildPayloads(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawStatus), &st); err != nil {
 		t.Fatalf("unmarshal ChatStatus with numeric tenant_id: %v", err)
 	}
-	if len(st.Mailboxes) != 1 || st.Mailboxes[0].TenantID != "1" || st.Mailboxes[0].MailboxAddress != "tiger@urmail.cn" || !st.HasPanel || !st.OpsAuthorized {
+	if len(st.Mailboxes) != 1 || st.Mailboxes[0].TenantID != "1" || st.Mailboxes[0].MailboxAddress != "alice@example.com" || !st.HasPanel || !st.OpsAuthorized {
 		t.Fatalf("unexpected ChatStatus decoded: %+v", st)
 	}
 

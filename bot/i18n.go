@@ -214,7 +214,7 @@ var bundleZH = i18nBundle{
 	LabelUsage:           "使用率",
 	LabelRate:            "退信率",
 	LabelTarget:          "目标",
-	HelpText: "urMail.cn Telegram 机器人\n" +
+	HelpText: "urMail Telegram 机器人\n" +
 		"/app - 打开邮箱 Mini App\n" +
 		"/menu - 打开主菜单与工作台\n" +
 		"/inbox - 查看收件箱最近邮件\n" +
@@ -225,13 +225,13 @@ var bundleZH = i18nBundle{
 		"/cancel - 取消当前对话式回复\n" +
 		"/ops - 查看平台运维状态（仅运维群/授权管理员）\n" +
 		"/help - 显示此帮助信息",
-	HelpUnbound: "<b>urMail.cn Telegram 机器人</b>\n\n" +
+	HelpUnbound: "<b>urMail Telegram 机器人</b>\n\n" +
 		"<code>/app</code> — 打开邮箱 Mini App\n" +
 		"<code>/menu</code> — 打开欢迎菜单\n" +
 		"<code>/bind</code> &lt;令牌&gt; — 绑定邮箱或管理员账号（需确认）\n" +
 		"<code>/help</code> — 显示帮助信息\n\n" +
 		"<i>💡 点击下方按钮打开 Mini App 即可登录并绑定邮箱。</i>",
-	HelpMailbox: "<b>urMail.cn Telegram 机器人</b>\n\n" +
+	HelpMailbox: "<b>urMail Telegram 机器人</b>\n\n" +
 		"<code>/app</code> — 打开邮箱 Mini App\n" +
 		"<code>/menu</code> — 打开主菜单与工作台\n" +
 		"<code>/inbox</code> — 查看收件箱最近邮件\n" +
@@ -242,14 +242,14 @@ var bundleZH = i18nBundle{
 		"<code>/cancel</code> — 取消当前对话式回复\n" +
 		"<code>/help</code> — 显示此帮助信息\n\n" +
 		"<i>💡 推荐使用下方 Mini App 阅读、回复与撰写邮件（也支持 <code>/compose</code> 纯文本快速发信）。</i>",
-	HelpPanelOnly: "<b>urMail.cn Telegram 机器人（管理员面板会话）</b>\n\n" +
+	HelpPanelOnly: "<b>urMail Telegram 机器人（管理员面板会话）</b>\n\n" +
 		"<code>/app</code> — 打开邮箱 Mini App\n" +
 		"<code>/menu</code> — 打开主菜单与工作台\n" +
 		"<code>/bind</code> &lt;令牌&gt; — 绑定邮箱账号\n" +
 		"<code>/unbind</code> panel — 解除管理员面板绑定\n" +
 		"<code>/help</code> — 显示此帮助信息",
 	HelpOpsLine:          "\n<code>/ops</code> — 查看平台运维状态",
-	HelpGroupOps:         "<b>urMail.cn 运维群命令</b>\n<code>/ops</code> — 查看平台运维状态",
+	HelpGroupOps:         "<b>urMail 运维群命令</b>\n<code>/ops</code> — 查看平台运维状态",
 	BindUsage:            "用法：/bind <绑定令牌>",
 	BindFailed:           "绑定失败：%s",
 	BindPanelSuccess:     "✅ 面板账号已成功绑定到当前 Telegram 会话（用于登录确认与告警通知）。",
@@ -292,7 +292,7 @@ var bundleZH = i18nBundle{
 	FetchingSummary:      "正在生成 AI 摘要…",
 	FetchingMessage:      "正在读取邮件正文…",
 	PrivateChatOnly:      "🔒 出于隐私与安全考虑，个人邮箱操作与绑定仅支持与机器人私聊使用。",
-	BindPreviewTitle:     "🔐 <b>确认绑定 urMail.cn 账号</b>",
+	BindPreviewTitle:     "🔐 <b>确认绑定 urMail 账号</b>",
 	BindPreviewMailbox:   "目标邮箱：<code>%s</code>",
 	BindPreviewPanel:     "目标管理员账号：<code>%s</code>",
 	BindPreviewCapsMail:  "将授予能力：新邮件通知、快速标记/归档、以及策略允许的摘要/回复。",
@@ -302,9 +302,9 @@ var bundleZH = i18nBundle{
 	BtnCancelBind:        "❌ 取消",
 	BindCancelled:        "已取消绑定操作。",
 	BindExpiredOrInvalid: "绑定确认已失效或已使用，请重新发起绑定。",
-	WelcomeUnbound:       "👋 <b>欢迎使用 urMail.cn Telegram 机器人</b>\n\n您尚未绑定账号。请打开下方 Mini App 登录并绑定邮箱，或在 Webmail / 控制台设置中生成一次性绑定链接。",
-	WelcomeBound:         "📬 <b>urMail.cn 个人工作台</b>\n当前默认邮箱：<code>%s</code>（共绑定 %d 个邮箱）",
-	WelcomePanelBound:    "🛡️ <b>urMail.cn 管理员工作台</b>\n当前已绑定管理员面板账号（用于登录二次确认与平台告警通知）。\n如需在 Telegram 中收发邮件，请点击下方 Mini App 或使用 <code>/bind &lt;令牌&gt;</code> 绑定邮箱。",
+	WelcomeUnbound:       "👋 <b>欢迎使用 urMail Telegram 机器人</b>\n\n您尚未绑定账号。请打开下方 Mini App 登录并绑定邮箱，或在 Webmail / 控制台设置中生成一次性绑定链接。",
+	WelcomeBound:         "📬 <b>urMail 个人工作台</b>\n当前默认邮箱：<code>%s</code>（共绑定 %d 个邮箱）",
+	WelcomePanelBound:    "🛡️ <b>urMail 管理员工作台</b>\n当前已绑定管理员面板账号（用于登录二次确认与平台告警通知）。\n如需在 Telegram 中收发邮件，请点击下方 Mini App 或使用 <code>/bind &lt;令牌&gt;</code> 绑定邮箱。",
 	BtnOpenMiniApp:       "📱 打开邮箱 Mini App",
 	BtnOpenMsgMiniApp:    "📱 打开邮件",
 	BtnInbox:             "📥 收件箱",
@@ -328,11 +328,11 @@ var bundleZH = i18nBundle{
 	BtnUnreadOnly:        "📬 仅未读",
 	BtnAllMessages:       "📬 全部邮件",
 	OpsUpdatedAt:         "更新于 %s UTC",
-	GuideUnbound:         "👋 您尚未绑定 urMail.cn 账号。\n请点击下方按钮打开 Mini App 登录并绑定，或发送 <code>/bind &lt;令牌&gt;</code>，发送 <code>/help</code> 查看帮助。",
+	GuideUnbound:         "👋 您尚未绑定 urMail 账号。\n请点击下方按钮打开 Mini App 登录并绑定，或发送 <code>/bind &lt;令牌&gt;</code>，发送 <code>/help</code> 查看帮助。",
 	GuideBound:           "💡 请点击消息中的操作按钮、打开 Mini App 处理邮件，或点击下方「主菜单」继续操作。",
 	BodyTruncatedHint:    "\n\n…（正文过长已截断，请点击下方按钮在 Mini App 中查看完整内容）",
 	MenuUpdated:          "已更新",
-	MiniAppLaunchText:    "📱 <b>urMail.cn 邮箱 Mini App</b>\n点击下方按钮即可在 Telegram 内直接阅读、搜索、撰写与管理邮件。",
+	MiniAppLaunchText:    "📱 <b>urMail 邮箱 Mini App</b>\n点击下方按钮即可在 Telegram 内直接阅读、搜索、撰写与管理邮件。",
 	BtnComposeMiniApp:    "✍️ 写邮件",
 	MiniAppUnavailable:   "当前尚未配置 HTTPS Mini App 地址，请先在平台插件配置中设置。",
 	ConfirmExpired:       "确认已超时或失效，请重新操作。",
@@ -397,7 +397,7 @@ var bundleEN = i18nBundle{
 	LabelUsage:           "Usage",
 	LabelRate:            "Rate",
 	LabelTarget:          "Target",
-	HelpText: "urMail.cn Telegram Bot\n" +
+	HelpText: "urMail Telegram Bot\n" +
 		"/app - Open Mail Mini App\n" +
 		"/menu - Open main menu\n" +
 		"/inbox - Browse recent inbox emails\n" +
@@ -408,13 +408,13 @@ var bundleEN = i18nBundle{
 		"/cancel - Cancel active reply session\n" +
 		"/ops - Platform status (ops only)\n" +
 		"/help - Show this help",
-	HelpUnbound: "<b>urMail.cn Telegram Bot</b>\n\n" +
+	HelpUnbound: "<b>urMail Telegram Bot</b>\n\n" +
 		"<code>/app</code> — Open Mail Mini App\n" +
 		"<code>/menu</code> — Welcome menu\n" +
 		"<code>/bind</code> &lt;token&gt; — Bind mailbox or admin account (with confirmation)\n" +
 		"<code>/help</code> — Show this help\n\n" +
 		"<i>💡 Open the Mini App below to sign in and bind your mailbox.</i>",
-	HelpMailbox: "<b>urMail.cn Telegram Bot</b>\n\n" +
+	HelpMailbox: "<b>urMail Telegram Bot</b>\n\n" +
 		"<code>/app</code> — Open Mail Mini App\n" +
 		"<code>/menu</code> — Main menu\n" +
 		"<code>/inbox</code> — Browse recent inbox emails\n" +
@@ -425,14 +425,14 @@ var bundleEN = i18nBundle{
 		"<code>/cancel</code> — Cancel active reply session\n" +
 		"<code>/help</code> — Show this help\n\n" +
 		"<i>💡 Use the Mini App below for full reading, replying, and composing (<code>/compose</code> is also available as a plain-text fallback).</i>",
-	HelpPanelOnly: "<b>urMail.cn Telegram Bot (Admin Panel Session)</b>\n\n" +
+	HelpPanelOnly: "<b>urMail Telegram Bot (Admin Panel Session)</b>\n\n" +
 		"<code>/app</code> — Open Mail Mini App\n" +
 		"<code>/menu</code> — Main menu\n" +
 		"<code>/bind</code> &lt;token&gt; — Bind a mailbox\n" +
 		"<code>/unbind</code> panel — Unbind admin panel\n" +
 		"<code>/help</code> — Show this help",
 	HelpOpsLine:          "\n<code>/ops</code> — View platform ops status",
-	HelpGroupOps:         "<b>urMail.cn Ops Group Commands</b>\n<code>/ops</code> — View platform ops status",
+	HelpGroupOps:         "<b>urMail Ops Group Commands</b>\n<code>/ops</code> — View platform ops status",
 	BindUsage:            "Usage: /bind <token>",
 	BindFailed:           "Binding failed: %s",
 	BindPanelSuccess:     "✅ Panel account bound to this Telegram chat (for Push 2FA and alerts).",
@@ -475,7 +475,7 @@ var bundleEN = i18nBundle{
 	FetchingSummary:      "Generating AI summary…",
 	FetchingMessage:      "Fetching message…",
 	PrivateChatOnly:      "🔒 For privacy and security, personal mailbox commands and binding are only available in private chat with the bot.",
-	BindPreviewTitle:     "🔐 <b>Confirm urMail.cn Account Binding</b>",
+	BindPreviewTitle:     "🔐 <b>Confirm urMail Account Binding</b>",
 	BindPreviewMailbox:   "Target Mailbox: <code>%s</code>",
 	BindPreviewPanel:     "Target Admin Account: <code>%s</code>",
 	BindPreviewCapsMail:  "Capabilities: real-time notifications, quick actions, and policy-permitted summaries/replies.",
@@ -485,9 +485,9 @@ var bundleEN = i18nBundle{
 	BtnCancelBind:        "❌ Cancel",
 	BindCancelled:        "Binding cancelled.",
 	BindExpiredOrInvalid: "This bind confirmation has expired or was already used.",
-	WelcomeUnbound:       "👋 <b>Welcome to urMail.cn Telegram Bot</b>\n\nYour account is not bound yet. Open the Mini App below to sign in and bind, or use <code>/bind &lt;token&gt;</code> from Webmail/Console settings.",
-	WelcomeBound:         "📬 <b>urMail.cn Workspace</b>\nDefault Mailbox: <code>%s</code> (%d bound)",
-	WelcomePanelBound:    "🛡️ <b>urMail.cn Admin Workspace</b>\nYour admin panel account is bound (Push 2FA &amp; platform alerts).\nTo read or send emails here, open the Mini App below or bind a mailbox with <code>/bind &lt;token&gt;</code>.",
+	WelcomeUnbound:       "👋 <b>Welcome to urMail Telegram Bot</b>\n\nYour account is not bound yet. Open the Mini App below to sign in and bind, or use <code>/bind &lt;token&gt;</code> from Webmail/Console settings.",
+	WelcomeBound:         "📬 <b>urMail Workspace</b>\nDefault Mailbox: <code>%s</code> (%d bound)",
+	WelcomePanelBound:    "🛡️ <b>urMail Admin Workspace</b>\nYour admin panel account is bound (Push 2FA &amp; platform alerts).\nTo read or send emails here, open the Mini App below or bind a mailbox with <code>/bind &lt;token&gt;</code>.",
 	BtnOpenMiniApp:       "📱 Open Mail Mini App",
 	BtnOpenMsgMiniApp:    "📱 Open Email",
 	BtnInbox:             "📥 Inbox",
@@ -511,11 +511,11 @@ var bundleEN = i18nBundle{
 	BtnUnreadOnly:        "📬 Unread",
 	BtnAllMessages:       "📬 All",
 	OpsUpdatedAt:         "Updated: %s UTC",
-	GuideUnbound:         "👋 Your urMail.cn account is not bound yet.\nTap below to open the Mini App to sign in and bind, or use <code>/bind &lt;token&gt;</code>. Send <code>/help</code> for commands.",
+	GuideUnbound:         "👋 Your urMail account is not bound yet.\nTap below to open the Mini App to sign in and bind, or use <code>/bind &lt;token&gt;</code>. Send <code>/help</code> for commands.",
 	GuideBound:           "💡 Use the inline buttons, open the Mini App to manage emails, or tap Main Menu below.",
 	BodyTruncatedHint:    "\n\n…(Message truncated. Tap below to read the full email in Mini App.)",
 	MenuUpdated:          "Updated",
-	MiniAppLaunchText:    "📱 <b>urMail.cn Mail Mini App</b>\nTap below to read, search, compose, and manage your emails inside Telegram.",
+	MiniAppLaunchText:    "📱 <b>urMail Mail Mini App</b>\nTap below to read, search, compose, and manage your emails inside Telegram.",
 	BtnComposeMiniApp:    "✍️ Compose",
 	MiniAppUnavailable:   "HTTPS Mini App URL is not configured yet in the platform plugin settings.",
 	ConfirmExpired:       "This confirmation has expired or was already used.",

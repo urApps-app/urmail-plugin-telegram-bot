@@ -1,6 +1,6 @@
 {
   "plugin.telegram-bot.name": "Telegram Bot",
-  "plugin.telegram-bot.description": "Official urMail.cn Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
+  "plugin.telegram-bot.description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "plugin.telegram-bot.config.bot_token.title": "Bot Token",
   "plugin.telegram-bot.config.bot_token.description": "Single platform-wide Telegram Bot API token from @BotFather.",
   "plugin.telegram-bot.config.bot_username.title": "Bot Username",

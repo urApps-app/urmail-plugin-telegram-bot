@@ -1057,7 +1057,7 @@ export function TgAppPage() {
             <CardDescription>
               {t("tg_app.open_in_telegram_desc", {
                 defaultValue:
-                  "此页面为 urMail.cn Telegram Mini App，需要从 Telegram Bot 的菜单按钮或邮件卡片内打开以完成安全签名校验。",
+                  "此页面为 urMail Telegram Mini App，需要从 Telegram Bot 的菜单按钮或邮件卡片内打开以完成安全签名校验。",
               })}
             </CardDescription>
           </CardHeader>

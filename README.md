@@ -1,6 +1,6 @@
-# urMail.cn Telegram Bot Plugin
+# urMail Telegram Bot Plugin
 
-Official Telegram Bot plugin (`telegram-bot`) for [urMail.cn](https://urmail.cn), packaged as a signed `.urplug` WASM + Mini App bundle.
+Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
 ## Features
 

@@ -172,7 +172,7 @@ export function TgBindView({
           <Mail className="h-5 w-5" />
         </div>
         <div className="min-w-0">
-          <h1 className="text-lg font-semibold tracking-tight">urMail.cn</h1>
+          <h1 className="text-lg font-semibold tracking-tight">urMail</h1>
           <p className="truncate text-xs text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
             {tgUsername
               ? t("tg_app.signed_in_as", {
