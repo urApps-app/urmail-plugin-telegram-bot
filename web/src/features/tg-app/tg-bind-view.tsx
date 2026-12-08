@@ -20,6 +20,24 @@ export interface TgBindViewProps {
   onBound: (binding?: TgMailboxBinding) => void;
 }
 
+export function extractBindToken(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    try {
+      const u = new URL(trimmed);
+      const start = u.searchParams.get("start") ?? u.searchParams.get("bind_token") ?? "";
+      if (start) {
+        return start.replace(/^bind_/, "").trim();
+      }
+    } catch {
+      // Fall through to string prefix stripping
+    }
+  }
+  const withoutCmd = trimmed.replace(/^\/bind(@\S+)?\s+/i, "").trim();
+  return withoutCmd.replace(/^bind_/, "").trim();
+}
+
 export function TgBindView({
   tgUsername,
   hasExistingBindings,
@@ -30,10 +48,7 @@ export function TgBindView({
   const { t } = useTranslation();
   const errorMessage = useApiErrorMessage();
 
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [totp, setTotp] = useState("");
-  const [needsTotp, setNeedsTotp] = useState(false);
+  const [bindInput, setBindInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<TgBindPreviewResponse | null>(null);
@@ -43,7 +58,7 @@ export function TgBindView({
 
   // Auto-preview if opened via ?bind_token=...
   useEffect(() => {
-    const tok = (initialBindToken ?? "").trim();
+    const tok = extractBindToken(initialBindToken ?? "");
     if (!tok) return;
     let cancelled = false;
     setBusy(true);
@@ -68,48 +83,33 @@ export function TgBindView({
 
   const submitPreview = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (busy || !email.trim() || !password) return;
+    const tok = extractBindToken(bindInput);
+    if (busy || !tok) return;
     setBusy(true);
     setError(null);
     try {
-      const prev = await previewMailboxBind({
-        email: email.trim(),
-        password,
-        totp_code: needsTotp ? totp.trim() : undefined,
-      });
+      const prev = await previewMailboxBind({ bind_token: tok });
+      setActiveBindToken(tok);
       setPreview(prev);
       hapticSuccess();
     } catch (err: unknown) {
       hapticError();
-      const msg = errorMessage(err);
-      if (
-        msg.includes("MFA") ||
-        (err as { code?: string })?.code === "MAILBOX_MFA_REQUIRED"
-      ) {
-        setNeedsTotp(true);
-      }
-      setError(msg);
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
   };
 
   const handleConfirm = async () => {
-    if (busy || !preview) return;
+    if (busy || !preview || !activeBindToken) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await confirmMailboxBind(
-        preview.mode === "token"
-          ? { bind_token: activeBindToken }
-          : { confirm_token: preview.confirm_token },
-      );
+      const res = await confirmMailboxBind({ bind_token: activeBindToken });
       hapticSuccess();
       setPreview(null);
-      setEmail("");
-      setPassword("");
-      setTotp("");
-      setNeedsTotp(false);
+      setBindInput("");
+      setActiveBindToken("");
       onBound(res.binding);
     } catch (err: unknown) {
       hapticError();
@@ -187,66 +187,36 @@ export function TgBindView({
       {!preview ? (
         <div className="rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-4 shadow-sm">
           <h2 className="text-base font-semibold">
-            {t("tg_app.bind_title", { defaultValue: "登录您的邮箱账号" })}
+            {hasExistingBindings
+              ? t("tg_app.bind_additional_title", { defaultValue: "绑定更多邮箱" })
+              : t("tg_app.bind_token_title", { defaultValue: "使用绑定码绑定邮箱" })}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-            {t("tg_app.bind_desc", {
+            {t("tg_app.bind_token_desc", {
               defaultValue:
-                "使用邮箱地址与密码验证身份，确认后将自动签发专用应用密码并绑定至当前 Telegram 会话。",
+                "请在 urMail 网页端「工作台设置 → Telegram 机器人」中点击「生成绑定码」，然后粘贴一次性绑定码、/bind 命令或 Deep Link。",
             })}
           </p>
 
           <form onSubmit={submitPreview} className="mt-4 space-y-3">
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                {t("tg_app.email_label", { defaultValue: "邮箱地址" })}
+                {t("tg_app.bind_token_label", { defaultValue: "绑定码或绑定链接" })}
               </label>
               <Input
-                type="email"
-                inputMode="email"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@urmail.cn"
+                type="text"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                value={bindInput}
+                onChange={(e) => setBindInput(e.target.value)}
+                placeholder={t("tg_app.bind_token_placeholder", {
+                  defaultValue: "粘贴绑定码、/bind ... 或 https://t.me/...",
+                })}
                 required
-                className="h-11 rounded-xl bg-[var(--tg-theme-bg-color,hsl(var(--background)))]"
+                className="h-11 rounded-xl bg-[var(--tg-theme-bg-color,hsl(var(--background)))] font-mono text-xs"
               />
             </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                {t("tg_app.password_label", { defaultValue: "邮箱密码" })}
-              </label>
-              <Input
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                required
-                className="h-11 rounded-xl bg-[var(--tg-theme-bg-color,hsl(var(--background)))]"
-              />
-            </div>
-
-            {needsTotp && (
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                  {t("tg_app.totp_label", {
-                    defaultValue: "两步验证码 (TOTP)",
-                  })}
-                </label>
-                <Input
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={totp}
-                  onChange={(e) => setTotp(e.target.value)}
-                  placeholder="123456"
-                  required
-                  className="h-11 rounded-xl bg-[var(--tg-theme-bg-color,hsl(var(--background)))]"
-                />
-              </div>
-            )}
 
             {error && (
               <div className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -256,7 +226,7 @@ export function TgBindView({
 
             <Button
               type="submit"
-              disabled={busy}
+              disabled={busy || !extractBindToken(bindInput)}
               className="h-11 w-full rounded-xl font-medium"
               style={{
                 backgroundColor:
@@ -276,9 +246,9 @@ export function TgBindView({
           <div className="mt-4 flex items-start gap-2 rounded-xl bg-[var(--tg-theme-secondary-bg-color,hsl(var(--muted)/0.5))] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
             <span>
-              {t("tg_app.bind_security_note", {
+              {t("tg_app.bind_token_security_note", {
                 defaultValue:
-                  "您的邮箱密码仅用于一次性鉴权，不会以明文保存；随时可在设置中一键解绑并吊销专用凭据。",
+                  "绑定过程无需输入邮箱密码；一次性绑定码 15 分钟内有效，可为同一 Telegram 账号绑定多个邮箱并随时在设置中解绑。",
               })}
             </span>
           </div>

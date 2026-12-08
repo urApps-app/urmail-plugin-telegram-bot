@@ -33,6 +33,7 @@ const (
 	maxCallbackDataBytes    = 64
 	parseModeHTML           = "HTML"
 	nonCommandGuideCooldown = 60 * time.Second
+	confirmActionTTL        = 2 * time.Minute
 )
 
 func escHTML(s string) string {
@@ -136,16 +137,39 @@ type pendingBindEntry struct {
 	ExpiresAt time.Time
 }
 
+type pendingConfirmEntry struct {
+	Kind         string           `json:"kind"` // "unbind", "spam", "mfa_approve", "send"
+	ChatID       int64            `json:"chat_id"`
+	TGUserID     int64            `json:"tg_user_id"`
+	Locale       string           `json:"locale"`
+	ExpiresAt    time.Time        `json:"expires_at"`
+	UnbindTarget string           `json:"unbind_target,omitempty"`
+	UnbindCount  int              `json:"unbind_count,omitempty"`
+	MailRef      *MailRef         `json:"mail_ref,omitempty"`
+	OrigText     string           `json:"orig_text,omitempty"`
+	ChallengeID  string           `json:"challenge_id,omitempty"`
+	SendReq      *SendMailRequest `json:"send_req,omitempty"`
+	FromAddress  string           `json:"from_address,omitempty"`
+	IsReply      bool             `json:"is_reply,omitempty"`
+}
+
+type pendingStateKV interface {
+	GetPendingState(ctx context.Context, key string) ([]byte, bool, error)
+	PutPendingState(ctx context.Context, key string, val []byte, ttlSeconds int64) error
+	DeletePendingState(ctx context.Context, key string) error
+}
+
 // Bot implements the urMail.cn Telegram Bot command, callback, and event handlers.
 type Bot struct {
-	mu            sync.RWMutex
-	botToken      string
-	mode          string
-	webhookSecret string
-	miniAppURL    string
-	opsSet        map[int64]struct{}
-	pendingBinds  map[string]pendingBindEntry
-	guideCooldown map[int64]time.Time
+	mu              sync.RWMutex
+	botToken        string
+	mode            string
+	webhookSecret   string
+	miniAppURL      string
+	opsSet          map[int64]struct{}
+	pendingBinds    map[string]pendingBindEntry
+	pendingConfirms map[string]pendingConfirmEntry
+	guideCooldown   map[int64]time.Time
 
 	telegram TelegramClient
 	backend  BackendClient
@@ -171,17 +195,18 @@ func New(cfg Config) (*Bot, error) {
 		nowFn = time.Now
 	}
 	return &Bot{
-		botToken:      strings.TrimSpace(cfg.BotToken),
-		mode:          mode,
-		webhookSecret: strings.TrimSpace(cfg.WebhookSecret),
-		miniAppURL:    strings.TrimSpace(cfg.MiniAppURL),
-		opsSet:        opsSet,
-		pendingBinds:  make(map[string]pendingBindEntry),
-		guideCooldown: make(map[int64]time.Time),
-		telegram:      cfg.Telegram,
-		backend:       cfg.Backend,
-		folders:       NewFolderCodec(),
-		nowFunc:       nowFn,
+		botToken:        strings.TrimSpace(cfg.BotToken),
+		mode:            mode,
+		webhookSecret:   strings.TrimSpace(cfg.WebhookSecret),
+		miniAppURL:      strings.TrimSpace(cfg.MiniAppURL),
+		opsSet:          opsSet,
+		pendingBinds:    make(map[string]pendingBindEntry),
+		pendingConfirms: make(map[string]pendingConfirmEntry),
+		guideCooldown:   make(map[int64]time.Time),
+		telegram:        cfg.Telegram,
+		backend:         cfg.Backend,
+		folders:         NewFolderCodec(),
+		nowFunc:         nowFn,
 	}, nil
 }
 
@@ -1323,24 +1348,12 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 	if cmd == "/unbind" {
 		target := ""
 		if len(fields) >= 2 {
-			target = fields[1]
+			target = strings.TrimSpace(fields[1])
 		}
-		res, err := b.backend.Unbind(ctx, UnbindRequest{
-			TelegramChatID: chatID,
-			Target:         target,
-		})
-		if err != nil {
-			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.UnbindFailed, err.Error()))
+		if target == "" {
+			return b.renderUnbindPickerCard(ctx, botToken, chatID, locale, st, msg)
 		}
-		outLocale := fallbackStr(res.Locale, locale)
-		outMsg := msgBundle(outLocale)
-		if res.RemovedCount == 0 {
-			return b.reply(ctx, botToken, chatID, outMsg.UnbindNone)
-		}
-		if freshSt, err := b.backend.GetChatStatus(ctx, chatID); err == nil {
-			b.syncChatCommands(ctx, botToken, chatID, outLocale, freshSt)
-		}
-		return b.reply(ctx, botToken, chatID, fmt.Sprintf(outMsg.UnbindSuccess, res.RemovedCount))
+		return b.promptUnbindTargetConfirm(ctx, botToken, chatID, 0, tgUserID, locale, st, target, msg)
 	}
 
 	// Dual-identity separation: mailbox commands require at least one bound mailbox.
@@ -1401,22 +1414,15 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 		if len(to) == 0 || subject == "" || body == "" {
 			return b.reply(ctx, botToken, chatID, msg.ComposeUsage)
 		}
-		res, err := b.backend.SendMail(ctx, SendMailRequest{
+		activeMB := activeMailboxForStatus(st)
+		req := SendMailRequest{
 			TelegramChatID: chatID,
+			MailboxID:      activeMB.MailboxID,
 			To:             to,
 			Subject:        subject,
 			Body:           body,
-		})
-		if err != nil {
-			if errors.Is(err, ErrPolicyDenied) {
-				return b.reply(ctx, botToken, chatID, msg.SendDisabled)
-			}
-			if errors.Is(err, ErrNotBound) {
-				return b.sendBindRequired(ctx, botToken, chatID, msg)
-			}
-			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.SendFailed, err.Error()))
 		}
-		return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.SendSuccess, res.MessageID))
+		return b.sendMailConfirmCard(ctx, botToken, chatID, tgUserID, locale, activeMB.MailboxAddress, req, false, msg)
 
 	default:
 		return b.reply(ctx, botToken, chatID, msg.UnknownCommand)
@@ -1431,17 +1437,9 @@ func (b *Bot) handleBindPreview(ctx context.Context, botToken string, chatID, tg
 		return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.BindFailed, err.Error()))
 	}
 
-	var rnd [6]byte
-	_, _ = rand.Read(rnd[:])
-	confirmID := hex.EncodeToString(rnd[:])
+	confirmID := newConfirmID()
 	now := b.nowFunc()
-	b.mu.Lock()
-	for k, v := range b.pendingBinds {
-		if now.After(v.ExpiresAt) {
-			delete(b.pendingBinds, k)
-		}
-	}
-	b.pendingBinds[confirmID] = pendingBindEntry{
+	entry := pendingBindEntry{
 		Token:     trimmed,
 		ChatID:    chatID,
 		TGUserID:  tgUserID,
@@ -1450,7 +1448,7 @@ func (b *Bot) handleBindPreview(ctx context.Context, botToken string, chatID, tg
 		Preview:   prev,
 		ExpiresAt: now.Add(10 * time.Minute),
 	}
-	b.mu.Unlock()
+	b.savePendingBind(ctx, confirmID, entry)
 
 	var lines []string
 	lines = append(lines, msg.BindPreviewTitle)
@@ -1477,7 +1475,16 @@ func (b *Bot) handleBindPreview(ctx context.Context, botToken string, chatID, tg
 
 func (b *Bot) handleConversationalReply(ctx context.Context, botToken string, chatID int64, locale string, sess *ChatSession, body string) error {
 	msg := msgBundle(locale)
-	res, err := b.backend.SendMail(ctx, SendMailRequest{
+	fromAddr := ""
+	if boxes, err := b.backend.ListMailboxes(ctx, chatID); err == nil {
+		for _, mb := range boxes {
+			if mb.MailboxID == sess.MailboxID {
+				fromAddr = mb.MailboxAddress
+				break
+			}
+		}
+	}
+	req := SendMailRequest{
 		TelegramChatID:   chatID,
 		MailboxID:        sess.MailboxID,
 		To:               nonEmptySlice(sess.ReplyToAddress),
@@ -1486,16 +1493,8 @@ func (b *Bot) handleConversationalReply(ctx context.Context, botToken string, ch
 		ReplyFolder:      sess.ReplyFolder,
 		ReplyUID:         sess.ReplyUID,
 		ReplyUIDValidity: sess.ReplyUIDValidity,
-	})
-	if err != nil {
-		if errors.Is(err, ErrPolicyDenied) {
-			_ = b.backend.DeleteSession(ctx, chatID)
-			return b.reply(ctx, botToken, chatID, msg.SendDisabled)
-		}
-		return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.ReplyFailed, err.Error()))
 	}
-	_ = b.backend.DeleteSession(ctx, chatID)
-	return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.ReplySent, res.MessageID))
+	return b.sendMailConfirmCard(ctx, botToken, chatID, chatID, locale, fromAddr, req, true, msg)
 }
 
 func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) error {
@@ -1529,20 +1528,16 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
 		confirmID := parts[2]
-		b.mu.Lock()
-		entry, ok := b.pendingBinds[confirmID]
+		entry, ok := b.peekPendingBind(ctx, confirmID)
 		authorized := ok && entry.ChatID == chatID && (entry.TGUserID == 0 || cb.From.ID == 0 || cb.From.ID == entry.TGUserID)
-		if authorized {
-			delete(b.pendingBinds, confirmID)
-		}
-		b.mu.Unlock()
-
-		if !authorized || b.nowFunc().After(entry.ExpiresAt) {
+		if !authorized {
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindExpiredOrInvalid)
-			if ok && entry.ChatID == chatID && b.nowFunc().After(entry.ExpiresAt) {
-				return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.BindExpiredOrInvalid, nil)
-			}
 			return nil
+		}
+		b.deletePendingBind(ctx, confirmID)
+		if b.nowFunc().After(entry.ExpiresAt) {
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindExpiredOrInvalid)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.BindExpiredOrInvalid, nil)
 		}
 		entryMsg := msgBundle(entry.Locale)
 		if parts[1] == "n" {
@@ -1566,10 +1561,25 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(outMsg.BindFailed, err.Error()))
 			return b.replyOrEdit(ctx, botToken, chatID, msgID, fmt.Sprintf(outMsg.BindFailed, err.Error()), nil)
 		}
+		var rows [][]InlineButton
 		if freshSt, stErr := b.backend.GetChatStatus(ctx, chatID); stErr == nil {
 			b.syncChatCommands(ctx, botToken, chatID, outLocale, freshSt)
+			if res.Kind != "panel" && len(freshSt.Mailboxes) > 1 && res.MailboxID > 0 {
+				isDefault := false
+				for _, mb := range freshSt.Mailboxes {
+					if mb.MailboxID == res.MailboxID && mb.IsDefault {
+						isDefault = true
+						break
+					}
+				}
+				if !isDefault {
+					rows = append(rows, []InlineButton{{
+						Text:         outMsg.BtnSetDefault,
+						CallbackData: fmt.Sprintf("mb:def:%d", res.MailboxID),
+					}})
+				}
+			}
 		}
-		var rows [][]InlineButton
 		if btn := b.miniAppButton(outMsg.BtnOpenMiniApp, ""); btn != nil && res.Kind != "panel" {
 			rows = append(rows, []InlineButton{*btn})
 		}
@@ -1581,6 +1591,12 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		text := fmt.Sprintf(outMsg.BindMailboxSuccess, addr)
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, text)
 		return b.replyOrEdit(ctx, botToken, chatID, msgID, text, rows)
+
+	case "ub":
+		return b.handleUnbindPickerCallback(ctx, botToken, cb, parts, msg)
+
+	case "cf":
+		return b.handleConfirmCallback(ctx, botToken, cb, parts, msg)
 
 	case "menu":
 		switch parts[1] {
@@ -1794,6 +1810,27 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		if !ok {
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
+		if parts[1] == "j" {
+			confirmID := newConfirmID()
+			b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+				Kind:      "spam",
+				ChatID:    chatID,
+				TGUserID:  cb.From.ID,
+				Locale:    locale,
+				ExpiresAt: b.nowFunc().Add(confirmActionTTL),
+				MailRef:   &ref,
+				OrigText:  cb.Message.Text,
+			})
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
+			confirmText := escHTML(cb.Message.Text) + "\n\n<i>" + escHTML(msg.SpamConfirmHint) + "</i>"
+			buttons := [][]InlineButton{
+				{
+					{Text: msg.BtnConfirmSpam, CallbackData: "cf:y:" + confirmID},
+					{Text: msg.BtnCancelBind, CallbackData: "cf:n:" + confirmID},
+				},
+			}
+			return b.replyOrEditHTML(ctx, botToken, chatID, msgID, confirmText, buttons)
+		}
 		var actionName, ackText string
 		switch parts[1] {
 		case "r":
@@ -1802,8 +1839,6 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			actionName, ackText = "archive", msg.ActionArchived
 		case "s":
 			actionName, ackText = "star", msg.ActionStarred
-		case "j":
-			actionName, ackText = "spam", msg.ActionSpam
 		default:
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
@@ -1835,17 +1870,35 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
 		approved := parts[1] == "y"
+		if approved {
+			confirmID := newConfirmID()
+			b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+				Kind:        "mfa_approve",
+				ChatID:      chatID,
+				TGUserID:    cb.From.ID,
+				Locale:      locale,
+				ExpiresAt:   b.nowFunc().Add(confirmActionTTL),
+				ChallengeID: parts[2],
+				OrigText:    cb.Message.Text,
+			})
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
+			confirmText := escHTML(cb.Message.Text) + "\n\n<i>" + escHTML(msg.MFAApproveConfirmHint) + "</i>"
+			buttons := [][]InlineButton{
+				{
+					{Text: msg.BtnConfirmApprove, CallbackData: "cf:y:" + confirmID},
+					{Text: msg.BtnCancelBind, CallbackData: "cf:n:" + confirmID},
+				},
+			}
+			return b.replyOrEditHTML(ctx, botToken, chatID, msgID, confirmText, buttons)
+		}
 		if err := b.backend.RespondLoginChallenge(ctx, LoginChallengeResponse{
 			ChallengeID:    parts[2],
 			TelegramChatID: chatID,
-			Approved:       approved,
+			Approved:       false,
 		}); err != nil {
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.AuthFailed, err.Error()))
 		}
 		statusText := msg.AuthDenied
-		if approved {
-			statusText = msg.AuthApproved
-		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, statusText)
 		if msgID > 0 && strings.TrimSpace(cb.Message.Text) != "" {
 			_ = b.telegram.EditMessageText(ctx, botToken, EditMessageRequest{
@@ -1857,6 +1910,409 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			})
 		}
 		return nil
+
+	default:
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+	}
+}
+
+func newConfirmID() string {
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	return hex.EncodeToString(rnd[:])
+}
+
+func (b *Bot) savePendingBind(ctx context.Context, id string, entry pendingBindEntry) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		if raw, err := json.Marshal(entry); err == nil {
+			if err := kv.PutPendingState(ctx, "bind:"+id, raw, 600); err == nil {
+				return
+			}
+		}
+	}
+	now := b.nowFunc()
+	b.mu.Lock()
+	for k, v := range b.pendingBinds {
+		if now.After(v.ExpiresAt) {
+			delete(b.pendingBinds, k)
+		}
+	}
+	b.pendingBinds[id] = entry
+	b.mu.Unlock()
+}
+
+func (b *Bot) peekPendingBind(ctx context.Context, id string) (pendingBindEntry, bool) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		if raw, found, err := kv.GetPendingState(ctx, "bind:"+id); err == nil && found && len(raw) > 0 {
+			var entry pendingBindEntry
+			if json.Unmarshal(raw, &entry) == nil {
+				return entry, true
+			}
+		}
+	}
+	b.mu.RLock()
+	entry, ok := b.pendingBinds[id]
+	b.mu.RUnlock()
+	return entry, ok
+}
+
+func (b *Bot) deletePendingBind(ctx context.Context, id string) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		_ = kv.DeletePendingState(ctx, "bind:"+id)
+	}
+	b.mu.Lock()
+	delete(b.pendingBinds, id)
+	b.mu.Unlock()
+}
+
+func (b *Bot) savePendingConfirm(ctx context.Context, id string, entry pendingConfirmEntry) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		if raw, err := json.Marshal(entry); err == nil {
+			if err := kv.PutPendingState(ctx, "cf:"+id, raw, int64(confirmActionTTL.Seconds())); err == nil {
+				return
+			}
+		}
+	}
+	now := b.nowFunc()
+	b.mu.Lock()
+	for k, v := range b.pendingConfirms {
+		if now.After(v.ExpiresAt) {
+			delete(b.pendingConfirms, k)
+		}
+	}
+	b.pendingConfirms[id] = entry
+	b.mu.Unlock()
+}
+
+func (b *Bot) peekPendingConfirm(ctx context.Context, id string) (pendingConfirmEntry, bool) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		if raw, found, err := kv.GetPendingState(ctx, "cf:"+id); err == nil && found && len(raw) > 0 {
+			var entry pendingConfirmEntry
+			if json.Unmarshal(raw, &entry) == nil {
+				return entry, true
+			}
+		}
+	}
+	b.mu.RLock()
+	entry, ok := b.pendingConfirms[id]
+	b.mu.RUnlock()
+	return entry, ok
+}
+
+func (b *Bot) deletePendingConfirm(ctx context.Context, id string) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		_ = kv.DeletePendingState(ctx, "cf:"+id)
+	}
+	b.mu.Lock()
+	delete(b.pendingConfirms, id)
+	b.mu.Unlock()
+}
+
+func activeMailboxForStatus(st ChatStatus) MailboxBinding {
+	for _, mb := range st.Mailboxes {
+		if mb.IsDefault {
+			return mb
+		}
+	}
+	if len(st.Mailboxes) > 0 {
+		return st.Mailboxes[0]
+	}
+	return MailboxBinding{}
+}
+
+func (b *Bot) renderUnbindPickerCard(ctx context.Context, botToken string, chatID int64, locale string, st ChatStatus, msg i18nBundle) error {
+	var rows [][]InlineButton
+	for _, mb := range st.Mailboxes {
+		rows = append(rows, []InlineButton{{
+			Text:         msg.BtnUnbind + " " + truncateRunes(mb.MailboxAddress, 28),
+			CallbackData: fmt.Sprintf("ub:m:%d", mb.MailboxID),
+		}})
+	}
+	if st.HasPanel {
+		rows = append(rows, []InlineButton{{
+			Text:         msg.BtnUnbindPanel,
+			CallbackData: "ub:p:0",
+		}})
+	}
+	total := len(st.Mailboxes)
+	if st.HasPanel {
+		total++
+	}
+	if total > 1 {
+		rows = append(rows, []InlineButton{{
+			Text:         msg.BtnUnbindAll,
+			CallbackData: "ub:a:0",
+		}})
+	}
+	rows = append(rows, []InlineButton{{
+		Text:         msg.BtnCancelBind,
+		CallbackData: "ub:c:0",
+	}})
+	return b.replyWithButtonsHTML(ctx, botToken, chatID, msg.UnbindPickerTitle, rows)
+}
+
+func (b *Bot) promptUnbindTargetConfirm(ctx context.Context, botToken string, chatID, editMsgID, tgUserID int64, locale string, st ChatStatus, target string, msg i18nBundle) error {
+	trimmed := strings.TrimSpace(target)
+	total := len(st.Mailboxes)
+	if st.HasPanel {
+		total++
+	}
+	var confirmText string
+	var count int
+	switch strings.ToLower(trimmed) {
+	case "all":
+		if total == 0 {
+			return b.replyOrEdit(ctx, botToken, chatID, editMsgID, msg.UnbindNone, nil)
+		}
+		count = total
+		confirmText = fmt.Sprintf(msg.UnbindConfirmAll, count)
+	case "panel":
+		if !st.HasPanel {
+			return b.replyOrEdit(ctx, botToken, chatID, editMsgID, msg.UnbindNone, nil)
+		}
+		count = 1
+		confirmText = msg.UnbindConfirmPanel
+	default:
+		var matchedLabel string
+		for _, mb := range st.Mailboxes {
+			if strings.EqualFold(mb.MailboxAddress, trimmed) || strconv.FormatInt(mb.MailboxID, 10) == trimmed {
+				matchedLabel = mb.MailboxAddress
+				count = 1
+				break
+			}
+		}
+		if matchedLabel == "" {
+			return b.replyOrEdit(ctx, botToken, chatID, editMsgID, msg.UnbindNone, nil)
+		}
+		confirmText = fmt.Sprintf(msg.UnbindConfirmSingle, escHTML(matchedLabel))
+	}
+
+	confirmID := newConfirmID()
+	b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+		Kind:         "unbind",
+		ChatID:       chatID,
+		TGUserID:     tgUserID,
+		Locale:       locale,
+		ExpiresAt:    b.nowFunc().Add(confirmActionTTL),
+		UnbindTarget: trimmed,
+		UnbindCount:  count,
+	})
+	buttons := [][]InlineButton{{
+		{Text: msg.BtnConfirmUnbind, CallbackData: "cf:y:" + confirmID},
+		{Text: msg.BtnCancelBind, CallbackData: "cf:n:" + confirmID},
+	}}
+	return b.replyOrEditHTML(ctx, botToken, chatID, editMsgID, confirmText, buttons)
+}
+
+func (b *Bot) handleUnbindPickerCallback(ctx context.Context, botToken string, cb *TelegramCallbackQuery, parts []string, msg i18nBundle) error {
+	if len(parts) < 3 {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+	}
+	chatID := cb.Message.Chat.ID
+	msgID := cb.Message.MessageID
+	locale := b.resolveChatLocale(ctx, chatID, &cb.From)
+	if parts[1] == "c" {
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.UnbindCancelled)
+		return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.UnbindCancelled, nil)
+	}
+	st, err := b.backend.GetChatStatus(ctx, chatID)
+	if err != nil || (len(st.Mailboxes) == 0 && !st.HasPanel) {
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.UnbindNone)
+		return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.UnbindNone, nil)
+	}
+	var target string
+	switch parts[1] {
+	case "m":
+		target = parts[2]
+	case "p":
+		target = "panel"
+	case "a":
+		target = "all"
+	default:
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+	}
+	_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
+	return b.promptUnbindTargetConfirm(ctx, botToken, chatID, msgID, cb.From.ID, locale, st, target, msg)
+}
+
+func (b *Bot) sendMailConfirmCard(ctx context.Context, botToken string, chatID, tgUserID int64, locale, fromAddr string, req SendMailRequest, isReply bool, msg i18nBundle) error {
+	confirmID := newConfirmID()
+	reqCopy := req
+	b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+		Kind:        "send",
+		ChatID:      chatID,
+		TGUserID:    tgUserID,
+		Locale:      locale,
+		ExpiresAt:   b.nowFunc().Add(confirmActionTTL),
+		SendReq:     &reqCopy,
+		FromAddress: fromAddr,
+		IsReply:     isReply,
+	})
+	fromDisplay := fallbackStr(fromAddr, msg.UnknownValue)
+	toDisplay := strings.Join(req.To, ", ")
+	subjDisplay := fallbackStr(strings.TrimSpace(req.Subject), msg.NoSubject)
+	bodySnippet := truncateRunes(strings.TrimSpace(req.Body), 300)
+	text := msg.SendConfirmTitle + "\n" + fmt.Sprintf(
+		msg.SendConfirmBody,
+		escHTML(fromDisplay),
+		escHTML(toDisplay),
+		escHTML(subjDisplay),
+		escHTML(bodySnippet),
+	)
+	buttons := [][]InlineButton{{
+		{Text: msg.BtnConfirmSend, CallbackData: "cf:y:" + confirmID},
+		{Text: msg.BtnCancelBind, CallbackData: "cf:n:" + confirmID},
+	}}
+	return b.replyWithButtonsHTML(ctx, botToken, chatID, text, buttons)
+}
+
+func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *TelegramCallbackQuery, parts []string, msg i18nBundle) error {
+	if len(parts) < 3 {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+	}
+	chatID := cb.Message.Chat.ID
+	msgID := cb.Message.MessageID
+	confirmID := parts[2]
+	entry, ok := b.peekPendingConfirm(ctx, confirmID)
+	authorized := ok && entry.ChatID == chatID && (entry.TGUserID == 0 || cb.From.ID == 0 || cb.From.ID == entry.TGUserID)
+	if !authorized {
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmExpired)
+		return nil
+	}
+	b.deletePendingConfirm(ctx, confirmID)
+	if b.nowFunc().After(entry.ExpiresAt) {
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmExpired)
+		return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.ConfirmExpired, nil)
+	}
+	entryMsg := msgBundle(fallbackStr(entry.Locale, msg.UnknownValue))
+	if entry.Locale == "" {
+		entryMsg = msg
+	}
+
+	if parts[1] == "n" {
+		switch entry.Kind {
+		case "unbind":
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.UnbindCancelled)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.UnbindCancelled, nil)
+		case "spam":
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ConfirmCancelled)
+			if entry.MailRef != nil {
+				_, _, doneActions := splitActionBadgeFooter(entry.OrigText)
+				buttons := b.buildMailActionButtons("", *entry.MailRef, doneActions, entryMsg)
+				return b.replyOrEditHTML(ctx, botToken, chatID, msgID, escHTML(entry.OrigText), buttons)
+			}
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.ConfirmCancelled, nil)
+		case "mfa_approve":
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ConfirmCancelled)
+			approveCB := "mfa:y:" + entry.ChallengeID
+			if len(approveCB) > maxCallbackDataBytes {
+				approveCB = approveCB[:maxCallbackDataBytes]
+			}
+			denyCB := "mfa:n:" + entry.ChallengeID
+			if len(denyCB) > maxCallbackDataBytes {
+				denyCB = denyCB[:maxCallbackDataBytes]
+			}
+			buttons := [][]InlineButton{{
+				{Text: entryMsg.BtnApprove, CallbackData: approveCB},
+				{Text: entryMsg.BtnDeny, CallbackData: denyCB},
+			}}
+			return b.replyOrEditHTML(ctx, botToken, chatID, msgID, escHTML(entry.OrigText), buttons)
+		case "send":
+			if entry.IsReply {
+				_ = b.backend.DeleteSession(ctx, chatID)
+			}
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.SendCancelled)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.SendCancelled, nil)
+		default:
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ConfirmCancelled)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.ConfirmCancelled, nil)
+		}
+	}
+
+	if parts[1] != "y" {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+	}
+
+	switch entry.Kind {
+	case "unbind":
+		res, err := b.backend.Unbind(ctx, UnbindRequest{
+			TelegramChatID: chatID,
+			Target:         entry.UnbindTarget,
+		})
+		if err != nil {
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(entryMsg.UnbindFailed, err.Error()))
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, fmt.Sprintf(entryMsg.UnbindFailed, err.Error()), nil)
+		}
+		outLocale := fallbackStr(res.Locale, entry.Locale)
+		outMsg := msgBundle(outLocale)
+		if res.RemovedCount == 0 {
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, outMsg.UnbindNone)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, outMsg.UnbindNone, nil)
+		}
+		if freshSt, stErr := b.backend.GetChatStatus(ctx, chatID); stErr == nil {
+			b.syncChatCommands(ctx, botToken, chatID, outLocale, freshSt)
+		}
+		text := fmt.Sprintf(outMsg.UnbindSuccess, res.RemovedCount)
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, text)
+		return b.replyOrEdit(ctx, botToken, chatID, msgID, text, nil)
+
+	case "spam":
+		if entry.MailRef == nil {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+		}
+		if err := b.backend.MailAction(ctx, "spam", *entry.MailRef); err != nil {
+			if errors.Is(err, ErrNotBound) {
+				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.BindRequired)
+				return b.sendBindRequired(ctx, botToken, chatID, entryMsg)
+			}
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(entryMsg.ActionFailed, err.Error()))
+		}
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ActionSpam)
+		updatedText, doneActions := formatUpdatedMailActionCard(entry.OrigText, "j", entryMsg)
+		updatedButtons := b.buildMailActionButtons("j", *entry.MailRef, doneActions, entryMsg)
+		return b.replyOrEditHTML(ctx, botToken, chatID, msgID, updatedText, updatedButtons)
+
+	case "mfa_approve":
+		if err := b.backend.RespondLoginChallenge(ctx, LoginChallengeResponse{
+			ChallengeID:    entry.ChallengeID,
+			TelegramChatID: chatID,
+			Approved:       true,
+		}); err != nil {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(entryMsg.AuthFailed, err.Error()))
+		}
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.AuthApproved)
+		return b.replyOrEditHTML(ctx, botToken, chatID, msgID, escHTML(entry.OrigText)+"\n\n<b>"+escHTML(entryMsg.AuthApproved)+"</b>", nil)
+
+	case "send":
+		if entry.SendReq == nil {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+		}
+		res, err := b.backend.SendMail(ctx, *entry.SendReq)
+		if entry.IsReply {
+			_ = b.backend.DeleteSession(ctx, chatID)
+		}
+		if err != nil {
+			if errors.Is(err, ErrPolicyDenied) {
+				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.SendDisabled)
+				return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.SendDisabled, nil)
+			}
+			if errors.Is(err, ErrNotBound) {
+				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.BindRequired)
+				return b.sendBindRequired(ctx, botToken, chatID, entryMsg)
+			}
+			errMsg := entryMsg.SendFailed
+			if entry.IsReply {
+				errMsg = entryMsg.ReplyFailed
+			}
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(errMsg, err.Error()))
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, fmt.Sprintf(errMsg, err.Error()), nil)
+		}
+		okText := fmt.Sprintf(entryMsg.SendSuccess, res.MessageID)
+		if entry.IsReply {
+			okText = fmt.Sprintf(entryMsg.ReplySent, res.MessageID)
+		}
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, okText)
+		return b.replyOrEdit(ctx, botToken, chatID, msgID, okText, nil)
 
 	default:
 		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)

@@ -61,6 +61,8 @@
   "plugin.telegram.ui.notifications_paused": "(notifications paused)",
   "plugin.telegram.ui.notifications_active": "(notifications active)",
   "plugin.telegram.ui.unlink": "Unlink",
+  "plugin.telegram.ui.confirm_unlink": "Confirm Unlink",
+  "plugin.telegram.ui.cancel": "Cancel",
   "plugin.telegram.ui.unlinking": "Unlinking...",
   "plugin.telegram.ui.unlinked_status": "Telegram account unlinked.",
   "plugin.telegram.ui.bot_active": "Bot Active",

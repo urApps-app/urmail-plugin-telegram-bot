@@ -337,6 +337,50 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 		t.Fatalf("expected 200 for approval callback, got %d", approveResp.Status)
 	}
 
+	// Extract cf:y:<id> from editMessageText and confirm on a second WASMPlugin instance sharing KV.
+	var confirmCB string
+	for _, hreq := range plat.httpReqs {
+		if strings.HasSuffix(hreq.URL, "/editMessageText") {
+			raw, _ := base64.StdEncoding.DecodeString(hreq.BodyB64)
+			var payload struct {
+				ReplyMarkup struct {
+					InlineKeyboard [][]bot.InlineButton `json:"inline_keyboard"`
+				} `json:"reply_markup"`
+			}
+			if json.Unmarshal(raw, &payload) == nil && len(payload.ReplyMarkup.InlineKeyboard) > 0 && len(payload.ReplyMarkup.InlineKeyboard[0]) > 0 {
+				confirmCB = payload.ReplyMarkup.InlineKeyboard[0][0].CallbackData
+			}
+		}
+	}
+	if !strings.HasPrefix(confirmCB, "cf:y:") {
+		t.Fatalf("expected cf:y: confirmation button in editMessageText, got %q", confirmCB)
+	}
+
+	app2, err := bot.NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin app2: %v", err)
+	}
+	confirmResp := app2.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/hooks/telegram/webhook",
+		Headers: map[string]string{"X-Telegram-Bot-Api-Secret-Token": bot.DeriveWebhookSecret(botToken)},
+		BodyB64: b64JSON(bot.TelegramUpdate{
+			UpdateID: 4,
+			CallbackQuery: &bot.TelegramCallbackQuery{
+				ID:   "cb-2",
+				From: bot.TelegramUser{ID: 1001, LanguageCode: "en"},
+				Message: &bot.TelegramMessage{
+					MessageID: 20,
+					Chat:      bot.TelegramChat{ID: 1001, Type: "private"},
+				},
+				Data: confirmCB,
+			},
+		}),
+	})
+	if confirmResp.Status != 200 {
+		t.Fatalf("expected 200 for confirm callback on app2, got %d", confirmResp.Status)
+	}
+
 	// Verify /api/plugin/v1/approvals/ch-1/respond was called with one-time token
 	foundApproval := false
 	for _, c := range plat.apiCalls {

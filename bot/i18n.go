@@ -152,6 +152,23 @@ type i18nBundle struct {
 	MiniAppLaunchText    string
 	BtnComposeMiniApp    string
 	MiniAppUnavailable   string
+	ConfirmExpired       string
+	ConfirmCancelled     string
+	UnbindPickerTitle    string
+	BtnUnbindAll         string
+	BtnUnbindPanel       string
+	UnbindConfirmSingle  string
+	UnbindConfirmAll     string
+	UnbindConfirmPanel   string
+	UnbindCancelled      string
+	SpamConfirmHint      string
+	BtnConfirmSpam       string
+	MFAApproveConfirmHint string
+	BtnConfirmApprove    string
+	SendConfirmTitle     string
+	SendConfirmBody      string
+	BtnConfirmSend       string
+	SendCancelled        string
 }
 
 var bundleZH = i18nBundle{
@@ -318,6 +335,23 @@ var bundleZH = i18nBundle{
 	MiniAppLaunchText:    "📱 <b>urMail.cn 邮箱 Mini App</b>\n点击下方按钮即可在 Telegram 内直接阅读、搜索、撰写与管理邮件。",
 	BtnComposeMiniApp:    "✍️ 写邮件",
 	MiniAppUnavailable:   "当前尚未配置 HTTPS Mini App 地址，请先在平台插件配置中设置。",
+	ConfirmExpired:       "确认已超时或失效，请重新操作。",
+	ConfirmCancelled:     "已取消操作。",
+	UnbindPickerTitle:    "🔓 <b>选择要解除绑定的账号</b>\n解绑后将停止向此 Telegram 会话推送通知并吊销专用凭据。",
+	BtnUnbindAll:         "⚠️ 解绑全部",
+	BtnUnbindPanel:       "🛡️ 解绑管理员面板",
+	UnbindConfirmSingle:  "⚠️ <b>确认解除绑定</b>\n目标：<code>%s</code>\n\n解除后将停止该账号的推送并吊销专用凭据，确认继续吗？",
+	UnbindConfirmAll:     "⚠️ <b>确认解除全部绑定</b>\n将移除当前会话下的 <b>%d</b> 条绑定记录，确认继续吗？",
+	UnbindConfirmPanel:   "⚠️ <b>确认解除管理员面板绑定</b>\n解除后将不再接收登录二次确认（Push 2FA）与管理员告警，确认继续吗？",
+	UnbindCancelled:      "已取消解绑操作。",
+	SpamConfirmHint:      "⚠️ 确定将此邮件举报为垃圾邮件吗？",
+	BtnConfirmSpam:       "⚠️ 确认举报垃圾",
+	MFAApproveConfirmHint: "⚠️ 请确认 IP 与设备无误后再批准登录。",
+	BtnConfirmApprove:    "✅ 确认批准登录",
+	SendConfirmTitle:     "📤 <b>确认发送邮件</b>",
+	SendConfirmBody:      "发件箱：<code>%s</code>\n收件人：<code>%s</code>\n主题：<b>%s</b>\n\n<blockquote>%s</blockquote>",
+	BtnConfirmSend:       "📤 确认发送",
+	SendCancelled:        "已取消发送邮件。",
 }
 
 var bundleEN = i18nBundle{
@@ -484,6 +518,23 @@ var bundleEN = i18nBundle{
 	MiniAppLaunchText:    "📱 <b>urMail.cn Mail Mini App</b>\nTap below to read, search, compose, and manage your emails inside Telegram.",
 	BtnComposeMiniApp:    "✍️ Compose",
 	MiniAppUnavailable:   "HTTPS Mini App URL is not configured yet in the platform plugin settings.",
+	ConfirmExpired:       "This confirmation has expired or was already used.",
+	ConfirmCancelled:     "Action cancelled.",
+	UnbindPickerTitle:    "🔓 <b>Select an account to unbind</b>\nUnbinding stops notifications to this Telegram chat and revokes its dedicated credential.",
+	BtnUnbindAll:         "⚠️ Unbind All",
+	BtnUnbindPanel:       "🛡️ Unbind Admin Panel",
+	UnbindConfirmSingle:  "⚠️ <b>Confirm Unbind</b>\nTarget: <code>%s</code>\n\nNotifications will stop and its dedicated credential will be revoked. Continue?",
+	UnbindConfirmAll:     "⚠️ <b>Confirm Unbind All</b>\nThis will remove <b>%d</b> binding(s) from this chat. Continue?",
+	UnbindConfirmPanel:   "⚠️ <b>Confirm Admin Panel Unbind</b>\nYou will no longer receive Push 2FA approvals or admin alerts in this chat. Continue?",
+	UnbindCancelled:      "Unbind cancelled.",
+	SpamConfirmHint:      "⚠️ Are you sure you want to report this message as spam?",
+	BtnConfirmSpam:       "⚠️ Confirm Spam",
+	MFAApproveConfirmHint: "⚠️ Verify the IP and device above before approving login.",
+	BtnConfirmApprove:    "✅ Confirm Approve",
+	SendConfirmTitle:     "📤 <b>Confirm Send Email</b>",
+	SendConfirmBody:      "From: <code>%s</code>\nTo: <code>%s</code>\nSubject: <b>%s</b>\n\n<blockquote>%s</blockquote>",
+	BtnConfirmSend:       "📤 Confirm Send",
+	SendCancelled:        "Email sending cancelled.",
 }
 
 func msgBundle(locale string) i18nBundle {

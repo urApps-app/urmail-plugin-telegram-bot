@@ -173,7 +173,46 @@
           unlinkBtn.type = "button";
           unlinkBtn.className = "danger";
           unlinkBtn.textContent = t("plugin.telegram.ui.unlink", "Unlink");
-          unlinkBtn.addEventListener("click", async () => {
+
+          const confirmBtn = document.createElement("button");
+          confirmBtn.type = "button";
+          confirmBtn.className = "danger hidden";
+          confirmBtn.textContent = t("plugin.telegram.ui.confirm_unlink", "Confirm Unlink");
+
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "hidden";
+          cancelBtn.textContent = t("plugin.telegram.ui.cancel", "Cancel");
+
+          let resetTimer = null;
+          function resetConfirm() {
+            if (resetTimer) {
+              clearTimeout(resetTimer);
+              resetTimer = null;
+            }
+            unlinkBtn.classList.remove("hidden");
+            confirmBtn.classList.add("hidden");
+            cancelBtn.classList.add("hidden");
+            notifyResize();
+          }
+
+          unlinkBtn.addEventListener("click", () => {
+            unlinkBtn.classList.add("hidden");
+            confirmBtn.classList.remove("hidden");
+            cancelBtn.classList.remove("hidden");
+            notifyResize();
+            resetTimer = setTimeout(resetConfirm, 15000);
+          });
+
+          cancelBtn.addEventListener("click", resetConfirm);
+
+          confirmBtn.addEventListener("click", async () => {
+            if (resetTimer) {
+              clearTimeout(resetTimer);
+              resetTimer = null;
+            }
+            confirmBtn.disabled = true;
+            cancelBtn.disabled = true;
             setStatus("link-status", t("plugin.telegram.ui.unlinking", "Unlinking..."), false);
             try {
               await bridge.rpc("DELETE", "/links/" + encodeURIComponent(String(link.id)));
@@ -181,10 +220,15 @@
               bridge.notify("info", "plugin.telegram.unlinked").catch(() => {});
               await loadStatus();
             } catch (err) {
+              confirmBtn.disabled = false;
+              cancelBtn.disabled = false;
+              resetConfirm();
               setStatus("link-status", err.message, true);
             }
           });
           actions.appendChild(unlinkBtn);
+          actions.appendChild(confirmBtn);
+          actions.appendChild(cancelBtn);
           item.appendChild(info);
           item.appendChild(actions);
           container.appendChild(item);

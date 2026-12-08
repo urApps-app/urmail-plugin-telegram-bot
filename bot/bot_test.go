@@ -968,7 +968,7 @@ func TestDeepLinkBindCommandsAndConversationalReply(t *testing.T) {
 		t.Fatalf("expected reply prompt, got %q", mPrompt.Req.Text)
 	}
 
-	// Send non-command reply text.
+	// Send non-command reply text -> shows preview confirmation first, does not send yet.
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		Message: &bot.TelegramMessage{
 			Chat: bot.TelegramChat{ID: 7001},
@@ -976,10 +976,21 @@ func TestDeepLinkBindCommandsAndConversationalReply(t *testing.T) {
 			Text: "Looks good, approved!",
 		},
 	})
-	mSent, _ := tg.last()
-	if !strings.Contains(mSent.Req.Text, "sent-999") {
-		t.Fatalf("expected reply sent confirmation, got %q", mSent.Req.Text)
+	mReplyPrev, _ := tg.last()
+	if !strings.Contains(mReplyPrev.Req.Text, "Confirm Send Email") || len(mReplyPrev.Req.Buttons) != 1 || len(mReplyPrev.Req.Buttons[0]) != 2 {
+		t.Fatalf("expected reply preview confirmation card, got %+v", mReplyPrev)
 	}
+	if len(backend.sentMails) != 0 {
+		t.Fatalf("expected no mail sent before confirmation, got %+v", backend.sentMails)
+	}
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID:      "cb-send-reply",
+			From:    bot.TelegramUser{ID: 7001, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 91, Chat: bot.TelegramChat{ID: 7001}},
+			Data:    mReplyPrev.Req.Buttons[0][0].CallbackData,
+		},
+	})
 	if len(backend.sentMails) != 1 || backend.sentMails[0].Body != "Looks good, approved!" || backend.sentMails[0].ReplyUID != 101 {
 		t.Fatalf("unexpected sent mail: %+v", backend.sentMails)
 	}
@@ -987,25 +998,50 @@ func TestDeepLinkBindCommandsAndConversationalReply(t *testing.T) {
 		t.Fatalf("expected session deleted after conversational reply, got %+v", s)
 	}
 
-	// 4. /compose and /unbind
+	// 4. /compose and /unbind (both require 2-step confirmation)
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		Message: &bot.TelegramMessage{
 			Chat: bot.TelegramChat{ID: 7001},
+			From: &bot.TelegramUser{ID: 7001},
 			Text: "/compose bob@partner.com | Hello | Quick check",
 		},
 	})
+	mComposePrev, _ := tg.last()
+	if len(backend.sentMails) != 1 || len(mComposePrev.Req.Buttons) != 1 {
+		t.Fatalf("expected /compose preview confirmation, got %+v", mComposePrev)
+	}
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID:      "cb-send-compose",
+			From:    bot.TelegramUser{ID: 7001, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 92, Chat: bot.TelegramChat{ID: 7001}},
+			Data:    mComposePrev.Req.Buttons[0][0].CallbackData,
+		},
+	})
 	if len(backend.sentMails) != 2 || backend.sentMails[1].Subject != "Hello" {
-		t.Fatalf("expected /compose to send email, got %+v", backend.sentMails)
+		t.Fatalf("expected /compose to send email after confirm, got %+v", backend.sentMails)
 	}
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		Message: &bot.TelegramMessage{
 			Chat: bot.TelegramChat{ID: 7001},
+			From: &bot.TelegramUser{ID: 7001},
 			Text: "/unbind all",
 		},
 	})
-	mUnbind, _ := tg.last()
-	if !strings.Contains(mUnbind.Req.Text, "2") {
-		t.Fatalf("expected 2 bindings removed, got %q", mUnbind.Req.Text)
+	mUnbindPrev, _ := tg.last()
+	if len(backend.unbindCalls) != 0 || len(mUnbindPrev.Req.Buttons) != 1 {
+		t.Fatalf("expected /unbind all confirmation card before unbind, got %+v", mUnbindPrev)
+	}
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID:      "cb-unbind-all",
+			From:    bot.TelegramUser{ID: 7001, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 93, Chat: bot.TelegramChat{ID: 7001}},
+			Data:    mUnbindPrev.Req.Buttons[0][0].CallbackData,
+		},
+	})
+	if len(backend.unbindCalls) != 1 || backend.unbindCalls[0].Target != "all" {
+		t.Fatalf("expected unbind all after confirmation, got %+v", backend.unbindCalls)
 	}
 }
 
@@ -1053,20 +1089,35 @@ func TestPushMFACallbacksAndOpsAlerts(t *testing.T) {
 		t.Fatalf("unexpected MFA callback_data: %+v", chalMsg.Req.Buttons[0])
 	}
 
-	// Approve & Deny callbacks
+	// Approve requires 2-step confirmation; Deny is immediate.
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		CallbackQuery: &bot.TelegramCallbackQuery{
 			ID:      "cb-1",
 			From:    bot.TelegramUser{ID: 8001, LanguageCode: "en"},
-			Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 8001}},
+			Message: &bot.TelegramMessage{MessageID: 501, Chat: bot.TelegramChat{ID: 8001}, Text: chalMsg.Req.Text},
 			Data:    "mfa:y:chal-abc-123",
+		},
+	})
+	if len(backend.challenges) != 0 {
+		t.Fatalf("expected mfa:y not to approve before second confirmation, got %+v", backend.challenges)
+	}
+	mfaEdit := tg.edits[len(tg.edits)-1]
+	if len(mfaEdit.Buttons) != 1 || !strings.HasPrefix(mfaEdit.Buttons[0][0].CallbackData, "cf:y:") {
+		t.Fatalf("expected mfa:y confirmation buttons, got %+v", mfaEdit.Buttons)
+	}
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID:      "cb-1b",
+			From:    bot.TelegramUser{ID: 8001, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 501, Chat: bot.TelegramChat{ID: 8001}, Text: mfaEdit.Text},
+			Data:    mfaEdit.Buttons[0][0].CallbackData,
 		},
 	})
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		CallbackQuery: &bot.TelegramCallbackQuery{
 			ID:      "cb-2",
 			From:    bot.TelegramUser{ID: 8001, LanguageCode: "en"},
-			Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 8001}},
+			Message: &bot.TelegramMessage{MessageID: 502, Chat: bot.TelegramChat{ID: 8001}, Text: chalMsg.Req.Text},
 			Data:    "mfa:n:chal-abc-456",
 		},
 	})
@@ -1241,8 +1292,20 @@ func TestStrictRoleBasedAuthorizationAndCallbacks(t *testing.T) {
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 7002, Type: "private"}, From: &bot.TelegramUser{ID: 7002, LanguageCode: "en"}, Text: "/unbind panel"},
 	})
+	mUnbindPanelPrev, _ := tg.last()
+	if len(mUnbindPanelPrev.Req.Buttons) != 1 || !strings.HasPrefix(mUnbindPanelPrev.Req.Buttons[0][0].CallbackData, "cf:y:") {
+		t.Fatalf("expected /unbind panel confirmation card, got %+v", mUnbindPanelPrev)
+	}
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID:      "cb-unbind-panel",
+			From:    bot.TelegramUser{ID: 7002, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 88, Chat: bot.TelegramChat{ID: 7002, Type: "private"}},
+			Data:    mUnbindPanelPrev.Req.Buttons[0][0].CallbackData,
+		},
+	})
 	if len(backend.unbindCalls) == 0 || backend.unbindCalls[len(backend.unbindCalls)-1].Target != "panel" {
-		t.Fatalf("expected /unbind panel to be forwarded for panel-only admin, got %+v", backend.unbindCalls)
+		t.Fatalf("expected /unbind panel to be forwarded for panel-only admin after confirm, got %+v", backend.unbindCalls)
 	}
 
 	// 5. Personal callbacks in group chat are rejected with PrivateChatOnly.
@@ -1585,13 +1648,25 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 		t.Fatalf("expected archived MiniApp button to open Archive folder without stale uid, got %q", archURL)
 	}
 
-	// 6. Click ac:j (spam) -> collapses triage row, keeps ONLY [MiniApp]
+	// 6. Click ac:j (spam) -> shows in-place confirmation, then cf:y collapses triage row to [MiniApp]
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		CallbackQuery: &bot.TelegramCallbackQuery{
 			ID:      "cb-j1",
 			From:    bot.TelegramUser{ID: 7001, LanguageCode: "zh"},
 			Message: &bot.TelegramMessage{MessageID: 301, Chat: bot.TelegramChat{ID: 7001, Type: "private"}, Text: plainCardText},
 			Data:    notif.Req.Buttons[0][3].CallbackData,
+		},
+	})
+	editSpamPrompt := tg.edits[len(tg.edits)-1]
+	if len(editSpamPrompt.Buttons) != 1 || !strings.HasPrefix(editSpamPrompt.Buttons[0][0].CallbackData, "cf:y:") {
+		t.Fatalf("expected spam confirmation buttons, got %+v", editSpamPrompt)
+	}
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID:      "cb-j2",
+			From:    bot.TelegramUser{ID: 7001, LanguageCode: "zh"},
+			Message: &bot.TelegramMessage{MessageID: 301, Chat: bot.TelegramChat{ID: 7001, Type: "private"}, Text: editSpamPrompt.Text},
+			Data:    editSpamPrompt.Buttons[0][0].CallbackData,
 		},
 	})
 	editSpam := tg.edits[len(tg.edits)-1]
@@ -1959,9 +2034,18 @@ func TestPerChatDynamicSlashCommands(t *testing.T) {
 		t.Fatalf("unexpected ops-authorized panel commands: %v", gotPanelOps)
 	}
 
-	// 5. /unbind panel -> updates chat commands cleanly
+	// 5. /unbind panel (with 2-step confirmation) -> updates chat commands cleanly
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 8002, Type: "private"}, From: &bot.TelegramUser{ID: 8002, LanguageCode: "en"}, Text: "/unbind panel"},
+	})
+	prevUnbindPanel, _ := tg.last()
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID:      "cb-unbind-panel-cmds",
+			From:    bot.TelegramUser{ID: 8002, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 13, Chat: bot.TelegramChat{ID: 8002, Type: "private"}},
+			Data:    prevUnbindPanel.Req.Buttons[0][0].CallbackData,
+		},
 	})
 	gotPanelUnbound := cmdNames(tg.chatCommands[len(tg.chatCommands)-1].Commands)
 	if !slices.Equal(gotPanelUnbound, []string{"menu", "bind", "ops", "help"}) {
@@ -2130,5 +2214,203 @@ func TestMiniAppMenuCommandAndLauncher(t *testing.T) {
 	grpMsg, _ := tg.last()
 	if !strings.Contains(grpMsg.Req.Text, "private chat") {
 		t.Fatalf("expected private chat only notice for group /app, got %q", grpMsg.Req.Text)
+	}
+}
+
+func TestMultiMailboxBindSetDefaultAndUnbindPicker(t *testing.T) {
+	tg := &fakeTelegram{}
+	backend := newFakeBackend()
+	backend.bindResults["tok-1"] = bot.BindConsumeResult{
+		Kind: "mailbox", TenantID: "1", MailboxID: 11, MailboxAddress: "one@example.com", Locale: "en",
+	}
+	backend.bindResults["tok-2"] = bot.BindConsumeResult{
+		Kind: "mailbox", TenantID: "1", MailboxID: 22, MailboxAddress: "two@example.com", Locale: "en",
+	}
+
+	b, err := bot.New(bot.Config{
+		BotToken:   "tok",
+		MiniAppURL: "https://mail.example.com/tg-app",
+		Telegram:   tg,
+		Backend:    backend,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Bind 1st mailbox -> no "Set Default" button needed.
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 9101, Type: "private"}, From: &bot.TelegramUser{ID: 9101, LanguageCode: "en"}, Text: "/bind tok-1"},
+	})
+	p1, _ := tg.last()
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-b1", From: bot.TelegramUser{ID: 9101, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 1, Chat: bot.TelegramChat{ID: 9101, Type: "private"}},
+			Data:    p1.Req.Buttons[0][0].CallbackData,
+		},
+	})
+	ed1 := tg.edits[len(tg.edits)-1]
+	if len(ed1.Buttons) != 1 || ed1.Buttons[0][0].WebApp == nil {
+		t.Fatalf("expected only MiniApp button after first mailbox bind, got %+v", ed1.Buttons)
+	}
+
+	// Bind 2nd mailbox -> 1st stays default, "Set Default" (mb:def:22) button is offered.
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 9101, Type: "private"}, From: &bot.TelegramUser{ID: 9101, LanguageCode: "en"}, Text: "/bind tok-2"},
+	})
+	p2, _ := tg.last()
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-b2", From: bot.TelegramUser{ID: 9101, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 2, Chat: bot.TelegramChat{ID: 9101, Type: "private"}},
+			Data:    p2.Req.Buttons[0][0].CallbackData,
+		},
+	})
+	ed2 := tg.edits[len(tg.edits)-1]
+	if len(ed2.Buttons) != 2 || ed2.Buttons[0][0].CallbackData != "mb:def:22" {
+		t.Fatalf("expected Set Default button mb:def:22 for second mailbox, got %+v", ed2.Buttons)
+	}
+
+	// No-arg /unbind renders interactive picker with mailbox buttons + Unbind All + Cancel.
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 9101, Type: "private"}, From: &bot.TelegramUser{ID: 9101, LanguageCode: "en"}, Text: "/unbind"},
+	})
+	picker, _ := tg.last()
+	if len(backend.unbindCalls) != 0 || len(picker.Req.Buttons) != 4 {
+		t.Fatalf("expected 4 rows in /unbind picker (2 mailboxes, unbind all, cancel), got %+v", picker.Req.Buttons)
+	}
+	if picker.Req.Buttons[0][0].CallbackData != "ub:m:11" || picker.Req.Buttons[2][0].CallbackData != "ub:a:0" || picker.Req.Buttons[3][0].CallbackData != "ub:c:0" {
+		t.Fatalf("unexpected picker callback data: %+v", picker.Req.Buttons)
+	}
+
+	// Pick mailbox 11 -> shows confirmation card, then confirm executes unbind(11).
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-ub1", From: bot.TelegramUser{ID: 9101, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 3, Chat: bot.TelegramChat{ID: 9101, Type: "private"}},
+			Data:    "ub:m:11",
+		},
+	})
+	edPick := tg.edits[len(tg.edits)-1]
+	if len(backend.unbindCalls) != 0 || len(edPick.Buttons) != 1 || !strings.HasPrefix(edPick.Buttons[0][0].CallbackData, "cf:y:") {
+		t.Fatalf("expected confirmation card after picking mailbox, got %+v", edPick)
+	}
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-ub2", From: bot.TelegramUser{ID: 9101, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 3, Chat: bot.TelegramChat{ID: 9101, Type: "private"}},
+			Data:    edPick.Buttons[0][0].CallbackData,
+		},
+	})
+	if len(backend.unbindCalls) != 1 || backend.unbindCalls[0].Target != "11" {
+		t.Fatalf("expected unbind target 11 after confirmation, got %+v", backend.unbindCalls)
+	}
+}
+
+func TestTwoStepConfirmationCancelExpiryAndCrossUser(t *testing.T) {
+	tg := &fakeTelegram{}
+	backend := newFakeBackend()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	b, err := bot.New(bot.Config{
+		BotToken: "tok",
+		Telegram: tg,
+		Backend:  backend,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	backend.mailboxesByChat[9201] = []bot.MailboxBinding{{
+		TenantID: "1", MailboxID: 55, MailboxAddress: "u@example.com", TelegramChatID: 9201, IsDefault: true, Locale: "en",
+	}}
+
+	// 1. Spam cancel restores original triage buttons.
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-sp1", From: bot.TelegramUser{ID: 9201, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 40, Chat: bot.TelegramChat{ID: 9201, Type: "private"}, Text: "📩 Subject"},
+			Data:    "ac:j:55:I:10:1",
+		},
+	})
+	edSp := tg.edits[len(tg.edits)-1]
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-sp2", From: bot.TelegramUser{ID: 9201, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 40, Chat: bot.TelegramChat{ID: 9201, Type: "private"}, Text: edSp.Text},
+			Data:    edSp.Buttons[0][1].CallbackData, // cf:n:...
+		},
+	})
+	if len(backend.actions) != 0 {
+		t.Fatalf("expected no spam action on cancel, got %+v", backend.actions)
+	}
+	restoredSp := tg.edits[len(tg.edits)-1]
+	if len(restoredSp.Buttons) == 0 || restoredSp.Buttons[0][0].CallbackData != "ac:r:55:I:10:1" {
+		t.Fatalf("expected original triage buttons restored after spam cancel, got %+v", restoredSp.Buttons)
+	}
+
+	// 2. MFA approve cancel restores Approve/Deny buttons.
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-mf1", From: bot.TelegramUser{ID: 9201, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 41, Chat: bot.TelegramChat{ID: 9201, Type: "private"}, Text: "🔐 Login"},
+			Data:    "mfa:y:chal-99",
+		},
+	})
+	edMf := tg.edits[len(tg.edits)-1]
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-mf2", From: bot.TelegramUser{ID: 9201, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 41, Chat: bot.TelegramChat{ID: 9201, Type: "private"}, Text: edMf.Text},
+			Data:    edMf.Buttons[0][1].CallbackData, // cf:n:...
+		},
+	})
+	if len(backend.challenges) != 0 {
+		t.Fatalf("expected no MFA decision on cancel, got %+v", backend.challenges)
+	}
+	restoredMf := tg.edits[len(tg.edits)-1]
+	if len(restoredMf.Buttons) != 1 || restoredMf.Buttons[0][0].CallbackData != "mfa:y:chal-99" || restoredMf.Buttons[0][1].CallbackData != "mfa:n:chal-99" {
+		t.Fatalf("expected MFA Approve/Deny buttons restored on cancel, got %+v", restoredMf.Buttons)
+	}
+
+	// 3. Cross-user rejection & Expiry (>2 min) on /compose confirm.
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		Message: &bot.TelegramMessage{
+			Chat: bot.TelegramChat{ID: 9201, Type: "private"},
+			From: &bot.TelegramUser{ID: 9201, LanguageCode: "en"},
+			Text: "/compose to@example.com | Subj | Body text",
+		},
+	})
+	compMsg, _ := tg.last()
+	confirmCB := compMsg.Req.Buttons[0][0].CallbackData
+
+	// Cross-user attempt does not consume or send.
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-xuser", From: bot.TelegramUser{ID: 9999, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 42, Chat: bot.TelegramChat{ID: 9201, Type: "private"}},
+			Data:    confirmCB,
+		},
+	})
+	if len(backend.sentMails) != 0 {
+		t.Fatalf("expected cross-user confirm rejected")
+	}
+
+	// Advance clock > 2 minutes -> expired.
+	now = now.Add(121 * time.Second)
+	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
+		CallbackQuery: &bot.TelegramCallbackQuery{
+			ID: "cb-exp", From: bot.TelegramUser{ID: 9201, LanguageCode: "en"},
+			Message: &bot.TelegramMessage{MessageID: 42, Chat: bot.TelegramChat{ID: 9201, Type: "private"}},
+			Data:    confirmCB,
+		},
+	})
+	if len(backend.sentMails) != 0 {
+		t.Fatalf("expected expired confirm rejected")
+	}
+	expEdit := tg.edits[len(tg.edits)-1]
+	if !strings.Contains(expEdit.Text, "expired") {
+		t.Fatalf("expected expired message, got %q", expEdit.Text)
 	}
 }

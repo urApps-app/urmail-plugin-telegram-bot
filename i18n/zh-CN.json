@@ -61,6 +61,8 @@
   "plugin.telegram.ui.notifications_paused": "（通知已暂停）",
   "plugin.telegram.ui.notifications_active": "（通知已开启）",
   "plugin.telegram.ui.unlink": "解绑",
+  "plugin.telegram.ui.confirm_unlink": "确认解绑",
+  "plugin.telegram.ui.cancel": "取消",
   "plugin.telegram.ui.unlinking": "正在解绑...",
   "plugin.telegram.ui.unlinked_status": "已解绑 Telegram 账号。",
   "plugin.telegram.ui.bot_active": "机器人运行中",

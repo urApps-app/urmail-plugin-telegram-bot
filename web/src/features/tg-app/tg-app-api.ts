@@ -309,10 +309,7 @@ export function getTgOpsStatus(): Promise<TgOpsStatus> {
 }
 
 export function previewMailboxBind(payload: {
-  bind_token?: string;
-  email?: string;
-  password?: string;
-  totp_code?: string;
+  bind_token: string;
 }): Promise<TgBindPreviewResponse> {
   return tgFetch<TgBindPreviewResponse>("/tg-app/api/bind/preview", {
     method: "POST",
@@ -321,8 +318,7 @@ export function previewMailboxBind(payload: {
 }
 
 export function confirmMailboxBind(payload: {
-  bind_token?: string;
-  confirm_token?: string;
+  bind_token: string;
 }): Promise<{ kind: string; binding?: TgMailboxBinding }> {
   return tgFetch("/tg-app/api/bind/confirm", {
     method: "POST",

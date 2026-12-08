@@ -974,12 +974,35 @@ func (b *HostAPIBackend) SummarizeMail(ctx context.Context, ref MailRef) (Summar
 }
 
 func (b *HostAPIBackend) SendMail(ctx context.Context, req SendMailRequest) (SendMailResult, error) {
-	return b.SendMessageRaw(ctx, req.MailboxID, map[string]any{
+	mbID := req.MailboxID
+	if mbID <= 0 {
+		resolvedID, _, err := b.resolveActiveMailboxID(ctx, req.TelegramChatID, 0)
+		if err != nil {
+			return SendMailResult{}, err
+		}
+		mbID = resolvedID
+	}
+	return b.SendMessageRaw(ctx, mbID, map[string]any{
 		"to":          req.To,
 		"subject":     req.Subject,
 		"text_body":   req.Body,
 		"in_reply_to": req.InReplyToMsgID,
 	})
+}
+
+// GetPendingState reads a short-lived pending confirmation/bind entry from Host KV.
+func (b *HostAPIBackend) GetPendingState(ctx context.Context, key string) ([]byte, bool, error) {
+	return b.platform.KVGet(ctx, "pending:"+key)
+}
+
+// PutPendingState stores a short-lived pending confirmation/bind entry in Host KV.
+func (b *HostAPIBackend) PutPendingState(ctx context.Context, key string, val []byte, ttlSeconds int64) error {
+	return b.platform.KVPut(ctx, "pending:"+key, val, ttlSeconds)
+}
+
+// DeletePendingState deletes a short-lived pending confirmation/bind entry from Host KV.
+func (b *HostAPIBackend) DeletePendingState(ctx context.Context, key string) error {
+	return b.platform.KVDelete(ctx, "pending:"+key)
 }
 
 func (b *HostAPIBackend) MailAction(ctx context.Context, action string, ref MailRef) error {

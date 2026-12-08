@@ -137,16 +137,13 @@ describe("TgAppPage", () => {
     render(<TgAppPage />);
 
     await waitFor(() => {
-      expect(screen.getByText("登录您的邮箱账号")).toBeTruthy();
+      expect(screen.getByText("使用绑定码绑定邮箱")).toBeTruthy();
     });
 
-    fireEvent.change(screen.getByPlaceholderText("you@urmail.cn"), {
-      target: { value: "tiger@urmail.cn" },
-    });
-    const passwordInput = document.querySelector(
-      'input[type="password"]',
-    ) as HTMLInputElement;
-    fireEvent.change(passwordInput, { target: { value: "Secret123!" } });
+    fireEvent.change(
+      screen.getByPlaceholderText("粘贴绑定码、/bind ... 或 https://t.me/..."),
+      { target: { value: "https://t.me/urmail_bot?start=bind_tok-123" } },
+    );
     fireEvent.click(screen.getByRole("button", { name: "下一步：预览并确认" }));
 
     await waitFor(() => {
