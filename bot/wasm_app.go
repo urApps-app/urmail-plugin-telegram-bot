@@ -172,11 +172,20 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) Plug
 	case req.Method == "GET" && req.Path == "/status":
 		return p.handleMailboxStatus(ctx, req)
 
+	case req.Method == "GET" && req.Path == "/widget":
+		return p.handleMailboxWidget(ctx, req)
+
 	case req.Method == "POST" && req.Path == "/link-code":
 		return p.handleMailboxLinkCode(ctx, req)
 
+	case req.Method == "POST" && req.Path == "/unlink":
+		return p.handleMailboxUnlinkAll(ctx, req)
+
 	case req.Method == "DELETE" && strings.HasPrefix(req.Path, "/links/"):
 		return p.handleMailboxUnlink(ctx, req)
+
+	case req.Method == "GET" && req.Path == "/preferences":
+		return p.handleGetMailboxPreferences(ctx, req)
 
 	case (req.Method == "PATCH" || req.Method == "PUT") && req.Path == "/preferences":
 		return p.handleMailboxPreferences(ctx, req)
@@ -195,6 +204,75 @@ func mailboxIDFromHeaders(headers map[string]string) int64 {
 		return 0
 	}
 	return id
+}
+
+func (p *WASMPlugin) handleMailboxWidget(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	mailboxID := mailboxIDFromHeaders(req.Headers)
+	if mailboxID <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	configured, _ := p.bot.StatusSnapshot()
+	cfg, _ := p.backend.LoadCachedConfig(ctx)
+	dctx, err := p.backend.GetDispatchContext(ctx, "", "", "", mailboxID)
+	var bindings []MailboxBinding
+	if err == nil {
+		bindings = dctx.MailboxBindings
+	}
+	value := "Not Linked"
+	badge := "Unlinked"
+	if !configured {
+		badge = "Unconfigured"
+	}
+	subtitle := "Link your Telegram account"
+	if cfg.BotUsername != "" {
+		subtitle = "@" + strings.TrimPrefix(cfg.BotUsername, "@")
+	}
+	if len(bindings) > 0 {
+		value = "Linked"
+		badge = "Connected"
+		if bindings[0].TelegramUsername != "" {
+			value = "@" + strings.TrimPrefix(bindings[0].TelegramUsername, "@")
+		}
+	}
+	return jsonResp(200, map[string]any{
+		"value":        value,
+		"subtitle":     subtitle,
+		"badge":        badge,
+		"action_route": "/workspace/settings?tab=plugin:telegram-bot",
+	})
+}
+
+func (p *WASMPlugin) handleMailboxUnlinkAll(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	mailboxID := mailboxIDFromHeaders(req.Headers)
+	if mailboxID <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	dctx, err := p.backend.GetDispatchContext(ctx, "", "", "", mailboxID)
+	if err != nil {
+		return jsonResp(500, map[string]string{"error": err.Error()})
+	}
+	unlinked := 0
+	for _, b := range dctx.MailboxBindings {
+		if b.MailboxID == mailboxID && b.ID > 0 {
+			if err := p.backend.DeleteLink(ctx, b.ID); err != nil {
+				return jsonResp(500, map[string]string{"error": err.Error()})
+			}
+			unlinked++
+		}
+	}
+	return jsonResp(200, map[string]any{"ok": true, "unlinked": unlinked})
+}
+
+func (p *WASMPlugin) handleGetMailboxPreferences(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	mailboxID := mailboxIDFromHeaders(req.Headers)
+	if mailboxID <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	prefs, err := p.backend.GetTelegramMailboxPrefs(ctx, mailboxID)
+	if err != nil {
+		return jsonResp(500, map[string]string{"error": err.Error()})
+	}
+	return jsonResp(200, prefs)
 }
 
 func (p *WASMPlugin) handleMailboxStatus(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {

@@ -3,64 +3,30 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Telegram Bot</title>
+  <title data-i18n="plugin.telegram-bot.name">Telegram Bot</title>
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #ffffff;
-      --surface: #f8fafc;
-      --ink: #0f172a;
-      --muted: #475569;
-      --border: #cbd5e1;
-      --cta: #2563eb;
-      --cta-fg: #ffffff;
-      --danger: #b91c1c;
       --ok-bg: #dcfce7;
       --ok-fg: #166534;
     }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]):not(.light) {
-        --bg: #0f172a;
-        --surface: #1e293b;
-        --ink: #f8fafc;
-        --muted: #cbd5e1;
-        --border: #475569;
-        --cta: #2563eb;
-        --cta-fg: #ffffff;
-        --danger: #f87171;
         --ok-bg: #14532d;
         --ok-fg: #bbf7d0;
       }
     }
     :root[data-theme="dark"],
     :root.dark {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --ink: #f8fafc;
-      --muted: #cbd5e1;
-      --border: #475569;
-      --cta: #2563eb;
-      --cta-fg: #ffffff;
-      --danger: #f87171;
       --ok-bg: #14532d;
       --ok-fg: #bbf7d0;
     }
-    * { box-sizing: border-box; }
     body {
-      margin: 0;
       padding: 16px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
-      background: var(--bg);
-      color: var(--ink);
     }
     .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px;
       margin-bottom: 12px;
+      border-radius: var(--vellum-radius-md, var(--radius, 0.5rem));
     }
     .header {
       display: flex;
@@ -69,43 +35,18 @@
       gap: 8px;
       margin-bottom: 10px;
     }
-    h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
-    .badge {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      color: var(--ink);
-    }
+    h2 { margin: 0; font-size: 15px; font-weight: 600; }
     .badge.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
     .muted { font-size: 12px; color: var(--muted); }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    button {
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px 12px;
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      background: var(--bg);
-      color: var(--ink);
-    }
-    button.primary {
-      background: var(--cta);
-      color: var(--cta-fg);
-      border-color: var(--cta);
-    }
-    button.danger { color: var(--danger); }
+    button.danger { color: var(--danger); background: var(--bg); border-color: var(--border); }
     .link-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
       padding: 10px;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--vellum-radius-sm, var(--radius, 0.375rem));
       background: var(--bg);
       color: var(--ink);
       margin-bottom: 8px;
@@ -114,7 +55,7 @@
       margin-top: 10px;
       padding: 10px;
       border: 1px dashed var(--border);
-      border-radius: 8px;
+      border-radius: var(--vellum-radius-sm, var(--radius, 0.375rem));
       background: var(--bg);
       color: var(--ink);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -139,14 +80,14 @@
 <body>
   <div class="card">
     <div class="header">
-      <h2>Telegram Bot Connection</h2>
-      <span id="bot-badge" class="badge">Loading...</span>
+      <h2 data-i18n="plugin.telegram.slot.app_title">Telegram Bot Connection</h2>
+      <span id="bot-badge" class="badge" data-i18n="plugin.telegram.ui.loading">Loading...</span>
     </div>
     <div id="bot-meta" class="muted" style="margin-bottom:10px;"></div>
     <div id="links-list"></div>
     <div class="row" style="margin-top:8px;">
-      <button id="btn-link-code" class="primary" type="button">Generate Link Code</button>
-      <button id="btn-refresh" type="button">Refresh</button>
+      <button id="btn-link-code" class="primary" type="button" data-i18n="plugin.telegram.ui.generate_link_code">Generate Link Code</button>
+      <button id="btn-refresh" type="button" data-i18n="plugin.telegram.ui.refresh">Refresh</button>
     </div>
     <div id="link-code-box" class="code-box hidden"></div>
     <div id="link-status" class="status"></div>
@@ -154,22 +95,22 @@
 
   <div class="card">
     <div class="header">
-      <h2>Notification Preferences</h2>
+      <h2 data-i18n="plugin.telegram.ui.notification_preferences">Notification Preferences</h2>
     </div>
     <label class="check">
       <input id="pref-new-mail" type="checkbox" checked />
-      <span>Notify on new incoming email</span>
+      <span data-i18n="plugin.telegram.ui.pref_new_mail">Notify on new incoming email</span>
     </label>
     <label class="check">
       <input id="pref-ai-summary" type="checkbox" />
-      <span>Include AI summary in notifications</span>
+      <span data-i18n="plugin.telegram.ui.pref_ai_summary">Include AI summary in notifications</span>
     </label>
     <label class="check">
       <input id="pref-login-alerts" type="checkbox" checked />
-      <span>Receive 2FA approvals and login alerts</span>
+      <span data-i18n="plugin.telegram.ui.pref_login_alerts">Receive 2FA approvals and login alerts</span>
     </label>
     <div class="row" style="margin-top:10px;">
-      <button id="btn-save-prefs" class="primary" type="button">Save Preferences</button>
+      <button id="btn-save-prefs" class="primary" type="button" data-i18n="plugin.telegram.ui.save_preferences">Save Preferences</button>
     </div>
     <div id="prefs-status" class="status"></div>
   </div>
@@ -179,6 +120,10 @@
     (function () {
       const sdk = window.UrmailPluginUISDK;
       const bridge = sdk.createPluginUIBridge();
+
+      function t(key, fallback) {
+        return bridge.t(key, fallback);
+      }
 
       function notifyResize() {
         bridge.resize(document.documentElement.scrollHeight).catch(() => {});
@@ -197,7 +142,7 @@
         if (!links || links.length === 0) {
           const empty = document.createElement("div");
           empty.className = "muted";
-          empty.textContent = "No Telegram account linked to this mailbox yet.";
+          empty.textContent = t("plugin.telegram.ui.no_linked_accounts", "No Telegram account linked to this mailbox yet.");
           container.appendChild(empty);
           notifyResize();
           return;
@@ -213,8 +158,10 @@
             : ("Chat #" + (link.telegram_chat_id || link.id));
           const meta = document.createElement("div");
           meta.className = "muted";
-          meta.textContent = "Chat ID: " + (link.telegram_chat_id || "-") +
-            (link.notify_enabled === false ? " (notifications paused)" : " (notifications active)");
+          meta.textContent = t("plugin.telegram.ui.chat_id_prefix", "Chat ID:") + " " + (link.telegram_chat_id || "-") +
+            " " + (link.notify_enabled === false
+              ? t("plugin.telegram.ui.notifications_paused", "(notifications paused)")
+              : t("plugin.telegram.ui.notifications_active", "(notifications active)"));
           info.appendChild(title);
           info.appendChild(meta);
 
@@ -223,12 +170,12 @@
           const unlinkBtn = document.createElement("button");
           unlinkBtn.type = "button";
           unlinkBtn.className = "danger";
-          unlinkBtn.textContent = "Unlink";
+          unlinkBtn.textContent = t("plugin.telegram.ui.unlink", "Unlink");
           unlinkBtn.addEventListener("click", async () => {
-            setStatus("link-status", "Unlinking...", false);
+            setStatus("link-status", t("plugin.telegram.ui.unlinking", "Unlinking..."), false);
             try {
               await bridge.rpc("DELETE", "/links/" + encodeURIComponent(String(link.id)));
-              setStatus("link-status", "Telegram account unlinked.", false);
+              setStatus("link-status", t("plugin.telegram.ui.unlinked_status", "Telegram account unlinked."), false);
               bridge.notify("info", "plugin.telegram.unlinked").catch(() => {});
               await loadStatus();
             } catch (err) {
@@ -249,15 +196,15 @@
           const badge = document.getElementById("bot-badge");
           const meta = document.getElementById("bot-meta");
           if (res && res.configured) {
-            badge.textContent = "Bot Active";
+            badge.textContent = t("plugin.telegram.ui.bot_active", "Bot Active");
             badge.className = "badge ok";
             meta.textContent = res.bot_username
-              ? ("Connected bot: @" + res.bot_username.replace(/^@/, ""))
-              : "Bot is configured and running.";
+              ? (t("plugin.telegram.ui.connected_bot", "Connected bot:") + " @" + res.bot_username.replace(/^@/, ""))
+              : t("plugin.telegram.ui.bot_running", "Bot is configured and running.");
           } else {
-            badge.textContent = "Not Configured";
+            badge.textContent = t("plugin.telegram.ui.not_configured", "Not Configured");
             badge.className = "badge";
-            meta.textContent = "Ask an administrator to configure the Telegram Bot token in Console.";
+            meta.textContent = t("plugin.telegram.ui.ask_admin_token", "Ask an administrator to configure the Telegram Bot token in Console.");
           }
           renderLinks((res && res.links) || []);
           const prefs = (res && res.preferences) || {};
@@ -277,15 +224,18 @@
       }
 
       document.getElementById("btn-link-code").addEventListener("click", async () => {
-        setStatus("link-status", "Generating link code...", false);
+        setStatus("link-status", t("plugin.telegram.ui.generating_code", "Generating link code..."), false);
         try {
           const res = await bridge.rpc("POST", "/link-code");
           const box = document.getElementById("link-code-box");
           box.classList.remove("hidden");
-          const botHandle = res && res.bot_username ? ("@" + res.bot_username.replace(/^@/, "")) : "the bot";
-          box.textContent = "Send `/bind " + (res.code || "") + "` to " + botHandle +
-            (res && res.deep_link ? (" or open: " + res.deep_link) : "");
-          setStatus("link-status", "One-time link code generated (valid for 15 minutes).", false);
+          const botHandle = res && res.bot_username
+            ? ("@" + res.bot_username.replace(/^@/, ""))
+            : t("plugin.telegram.ui.the_bot", "the bot");
+          box.textContent = t("plugin.telegram.ui.send_bind_prefix", "Send") + " `/bind " + (res.code || "") + "` " +
+            t("plugin.telegram.ui.send_bind_to", "to") + " " + botHandle +
+            (res && res.deep_link ? (" " + t("plugin.telegram.ui.or_open", "or open:") + " " + res.deep_link) : "");
+          setStatus("link-status", t("plugin.telegram.ui.code_valid_status", "One-time link code generated (valid for 15 minutes)."), false);
           bridge.notify("success", "plugin.telegram.link_code_ready").catch(() => {});
         } catch (err) {
           setStatus("link-status", err.message, true);
@@ -298,14 +248,14 @@
       });
 
       document.getElementById("btn-save-prefs").addEventListener("click", async () => {
-        setStatus("prefs-status", "Saving...", false);
+        setStatus("prefs-status", t("plugin.telegram.ui.saving", "Saving..."), false);
         try {
           await bridge.rpc("PATCH", "/preferences", {
             notify_new_mail: document.getElementById("pref-new-mail").checked,
             include_ai_summary: document.getElementById("pref-ai-summary").checked,
             notify_login_alerts: document.getElementById("pref-login-alerts").checked
           });
-          setStatus("prefs-status", "Preferences saved.", false);
+          setStatus("prefs-status", t("plugin.telegram.ui.preferences_saved_status", "Preferences saved."), false);
           bridge.notify("success", "plugin.telegram.preferences_saved").catch(() => {});
         } catch (err) {
           setStatus("prefs-status", err.message, true);
@@ -314,7 +264,10 @@
 
       async function init() {
         try {
-          await bridge.syncThemeTokens();
+          await Promise.all([
+            bridge.syncThemeTokens(),
+            bridge.loadTranslations()
+          ]);
         } finally {
           await loadStatus();
           notifyResize();
