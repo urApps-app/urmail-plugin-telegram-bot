@@ -250,6 +250,8 @@ func parseWidgetConfig(req PluginHTTPRequest) widgetConfig {
 	return cfg
 }
 
+const telegramSettingsRoute = "/workspace/settings?tab=plugin:telegram-bot"
+
 func (p *WASMPlugin) handleMailboxWidget(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
 	mailboxID := mailboxIDFromHeaders(req.Headers)
 	if mailboxID <= 0 {
@@ -268,27 +270,74 @@ func (p *WASMPlugin) handleMailboxWidget(ctx context.Context, req PluginHTTPRequ
 			"visible": false,
 		})
 	}
-	value := "Not Linked"
-	badge := "Unlinked"
-	if !configured {
-		badge = "Unconfigured"
-	}
-	subtitle := "Link your Telegram account"
-	if cfg.BotUsername != "" {
-		subtitle = "@" + strings.TrimPrefix(cfg.BotUsername, "@")
-	}
-	if len(bindings) > 0 {
-		value = "Linked"
-		badge = "Connected"
-		if bindings[0].TelegramUsername != "" {
-			value = "@" + strings.TrimPrefix(bindings[0].TelegramUsername, "@")
+
+	if len(bindings) == 0 {
+		badgeKey := "plugin.telegram-bot.widget.badge.unlinked"
+		emptyTitleKey := "plugin.telegram-bot.widget.empty.title"
+		emptyDescKey := "plugin.telegram-bot.widget.empty.description"
+		if !configured {
+			badgeKey = "plugin.telegram-bot.widget.badge.unconfigured"
+			emptyTitleKey = "plugin.telegram-bot.widget.empty.unconfigured_title"
+			emptyDescKey = "plugin.telegram-bot.widget.empty.unconfigured_desc"
 		}
+		return jsonResp(200, map[string]any{
+			"badge_key":     badgeKey,
+			"badge_variant": "secondary",
+			"empty": map[string]any{
+				"title_key":        emptyTitleKey,
+				"description_key":  emptyDescKey,
+				"action_label_key": "plugin.telegram-bot.widget.empty.action",
+				"action_route":     telegramSettingsRoute,
+			},
+		})
 	}
+
+	botItem := map[string]any{
+		"id":        "bot",
+		"label_key": "plugin.telegram-bot.widget.item.bot",
+		"status":    "ok",
+	}
+	if !configured {
+		botItem["status"] = "warn"
+		botItem["meta_key"] = "plugin.telegram-bot.widget.badge.unconfigured"
+	} else if uname := strings.TrimPrefix(strings.TrimSpace(cfg.BotUsername), "@"); uname != "" {
+		botItem["meta_key"] = "plugin.telegram-bot.widget.item.bot_handle"
+		botItem["meta_params"] = map[string]any{"username": uname}
+	} else {
+		botItem["meta_key"] = "plugin.telegram-bot.widget.item.bot_active"
+	}
+
+	primary := bindings[0]
+	accountItem := map[string]any{
+		"id":        "account",
+		"label_key": "plugin.telegram-bot.widget.item.account",
+		"status":    "ok",
+	}
+	if uname := strings.TrimPrefix(strings.TrimSpace(primary.TelegramUsername), "@"); uname != "" {
+		accountItem["meta_key"] = "plugin.telegram-bot.widget.item.account_handle"
+		accountItem["meta_params"] = map[string]any{"username": uname}
+	} else {
+		accountItem["meta_key"] = "plugin.telegram-bot.widget.item.account_chat_id"
+		accountItem["meta_params"] = map[string]any{"chat_id": primary.TelegramChatID}
+	}
+
+	notifItem := map[string]any{
+		"id":        "notifications",
+		"label_key": "plugin.telegram-bot.widget.item.notifications",
+		"status":    "ok",
+		"meta_key":  "plugin.telegram-bot.widget.item.notifications_on",
+	}
+	if !primary.NotifyEnabled {
+		notifItem["status"] = "idle"
+		notifItem["meta_key"] = "plugin.telegram-bot.widget.item.notifications_paused"
+	}
+
 	return jsonResp(200, map[string]any{
-		"value":        value,
-		"subtitle":     subtitle,
-		"badge":        badge,
-		"action_route": "/workspace/settings?tab=plugin:telegram-bot",
+		"badge_key":        "plugin.telegram-bot.widget.badge.connected",
+		"badge_variant":    "success",
+		"items":            []map[string]any{botItem, accountItem, notifItem},
+		"action_route":     telegramSettingsRoute,
+		"action_label_key": "plugin.telegram-bot.widget.action.manage",
 	})
 }
 

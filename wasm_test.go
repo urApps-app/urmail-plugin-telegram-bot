@@ -43,7 +43,12 @@ func TestManifest(t *testing.T) {
 		Kind         string `json:"kind"`
 		Publisher    string `json:"publisher"`
 		NavPlacement string `json:"nav_placement"`
-		HomeWidgets  []struct {
+		I18n         map[string]struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Readme      string `json:"readme"`
+		} `json:"i18n"`
+		HomeWidgets []struct {
 			ID             string          `json:"id"`
 			DefaultEnabled *bool           `json:"default_enabled"`
 			ConfigSchema   json.RawMessage `json:"config_schema"`
@@ -56,8 +61,18 @@ func TestManifest(t *testing.T) {
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
-	if manifest.Version != "2.5.0" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.5.0")
+	if manifest.Version != "2.6.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.6.0")
+	}
+	for _, loc := range []string{"zh-CN", "en"} {
+		meta, ok := manifest.I18n[loc]
+		if !ok {
+			t.Errorf("manifest.i18n missing locale %q", loc)
+			continue
+		}
+		if meta.Name == "" || meta.Description == "" || meta.Readme == "" {
+			t.Errorf("manifest.i18n[%q] has empty field(s): %+v", loc, meta)
+		}
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -130,6 +145,24 @@ func TestI18nConsistency(t *testing.T) {
 		"plugin.telegram_bot.slot.app",
 		"plugin.telegram-bot.widget.title",
 		"plugin.telegram-bot.widget.hide_when_linked",
+		"plugin.telegram-bot.widget.badge.connected",
+		"plugin.telegram-bot.widget.badge.unlinked",
+		"plugin.telegram-bot.widget.badge.unconfigured",
+		"plugin.telegram-bot.widget.empty.title",
+		"plugin.telegram-bot.widget.empty.description",
+		"plugin.telegram-bot.widget.empty.unconfigured_title",
+		"plugin.telegram-bot.widget.empty.unconfigured_desc",
+		"plugin.telegram-bot.widget.empty.action",
+		"plugin.telegram-bot.widget.item.bot",
+		"plugin.telegram-bot.widget.item.bot_handle",
+		"plugin.telegram-bot.widget.item.bot_active",
+		"plugin.telegram-bot.widget.item.account",
+		"plugin.telegram-bot.widget.item.account_handle",
+		"plugin.telegram-bot.widget.item.account_chat_id",
+		"plugin.telegram-bot.widget.item.notifications",
+		"plugin.telegram-bot.widget.item.notifications_on",
+		"plugin.telegram-bot.widget.item.notifications_paused",
+		"plugin.telegram-bot.widget.action.manage",
 	}
 	for _, k := range requiredKeys {
 		if enMap[k] == "" {
