@@ -400,3 +400,193 @@ func TestWASMPlugin_PollingTick(t *testing.T) {
 		t.Fatalf("expected poll_offset=56, got %q (ok=%v)", string(rawOff), ok)
 	}
 }
+
+func TestWASMPlugin_LinkCodeUsesCoreBindTokens(t *testing.T) {
+	ctx := context.Background()
+	plat := newMockHostPlatform()
+	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		if req.Method == "POST" && req.Path == "/api/plugin/v1/bind-tokens" {
+			raw, _ := base64.StdEncoding.DecodeString(req.BodyB64)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			if body["mailbox_id"] != float64(42) {
+				t.Fatalf("expected mailbox_id=42, got %v", body["mailbox_id"])
+			}
+			return bot.HostAPICallResponse{
+				Status: 200,
+				BodyB64: b64JSON(map[string]any{
+					"token":              "bind_tok_real_123",
+					"expires_in_seconds": 900,
+				}),
+			}, nil
+		}
+		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
+	}
+
+	app, err := bot.NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	cfgBytes, _ := json.Marshal(map[string]any{
+		"bot_token":    "123456:LINK_TOKEN",
+		"bot_username": "@urmail_test_bot",
+	})
+	_ = app.OnConfigChanged(ctx, cfgBytes)
+
+	resp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/link-code",
+		Headers: map[string]string{"X-Urmail-Mailbox-ID": "42"},
+	})
+	if resp.Status != 200 {
+		t.Fatalf("expected 200, got %d (%s)", resp.Status, resp.BodyB64)
+	}
+	rawBody, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
+	var out map[string]any
+	_ = json.Unmarshal(rawBody, &out)
+	if out["code"] != "bind_tok_real_123" {
+		t.Fatalf("expected code=bind_tok_real_123, got %v", out["code"])
+	}
+	if out["deep_link"] != "https://t.me/urmail_test_bot?start=bind_bind_tok_real_123" {
+		t.Fatalf("unexpected deep_link: %v", out["deep_link"])
+	}
+	if _, ok, _ := plat.KVGet(ctx, "link_code:bind_tok_real_123"); ok {
+		t.Fatalf("did not expect dead link_code KV entry")
+	}
+
+	// Graceful error when Core /api/plugin/v1/bind-tokens fails
+	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		if req.Method == "POST" && req.Path == "/api/plugin/v1/bind-tokens" {
+			return bot.HostAPICallResponse{
+				Status:  503,
+				BodyB64: b64JSON(map[string]any{"error": "core unavailable"}),
+			}, nil
+		}
+		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
+	}
+	errResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/link-code",
+		Headers: map[string]string{"X-Urmail-Mailbox-ID": "42"},
+	})
+	if errResp.Status != 502 {
+		t.Fatalf("expected 502 when core bind-tokens fails, got %d", errResp.Status)
+	}
+}
+
+func TestWASMPlugin_KVPreferencesAndDelivery(t *testing.T) {
+	ctx := context.Background()
+	plat := newMockHostPlatform()
+	var tgSentCount int
+
+	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		if strings.Contains(req.Path, "/preferences") {
+			t.Fatalf("unexpected Core webmail preferences call: %s %s", req.Method, req.Path)
+		}
+		if req.Method == "GET" && strings.HasPrefix(req.Path, "/api/plugin/v1/links") {
+			return bot.HostAPICallResponse{
+				Status: 200,
+				BodyB64: b64JSON(map[string]any{
+					"links": []map[string]any{
+						{
+							"id":                1,
+							"mailbox_id":        42,
+							"external_subject":  "7001",
+							"is_default":        true,
+							"preferences": map[string]any{
+								"mailbox_address": "alice@example.com",
+								"notify_enabled":  true,
+								"locale":          "en",
+							},
+						},
+					},
+				}),
+			}, nil
+		}
+		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
+	}
+	plat.httpHandler = func(req bot.HostHTTPRequest) (bot.HostHTTPResponse, error) {
+		if strings.Contains(req.URL, "/sendMessage") {
+			tgSentCount++
+		}
+		return bot.HostHTTPResponse{Status: 200, BodyB64: b64JSON(map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})}, nil
+	}
+
+	app, err := bot.NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatalf("NewWASMPlugin: %v", err)
+	}
+	cfgBytes, _ := json.Marshal(map[string]any{
+		"bot_token":      "123456:PREF_TOKEN",
+		"content_policy": "full_summary",
+	})
+	_ = app.OnConfigChanged(ctx, cfgBytes)
+
+	// Default status preferences
+	stResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "GET",
+		Path:    "/status",
+		Headers: map[string]string{"X-Urmail-Mailbox-ID": "42"},
+	})
+	if stResp.Status != 200 {
+		t.Fatalf("expected 200, got %d", stResp.Status)
+	}
+	rawSt, _ := base64.StdEncoding.DecodeString(stResp.BodyB64)
+	var stOut struct {
+		Preferences bot.TelegramMailboxPrefs `json:"preferences"`
+	}
+	_ = json.Unmarshal(rawSt, &stOut)
+	if !stOut.Preferences.NotifyNewMail || stOut.Preferences.IncludeAISummary || !stOut.Preferences.NotifyLoginAlerts {
+		t.Fatalf("unexpected default preferences: %+v", stOut.Preferences)
+	}
+
+	// Update preferences in KV
+	patchResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
+		Method:  "PATCH",
+		Path:    "/preferences",
+		Headers: map[string]string{"X-Urmail-Mailbox-ID": "42"},
+		BodyB64: b64JSON(map[string]any{
+			"notify_new_mail":     false,
+			"include_ai_summary":  true,
+			"notify_login_alerts": false,
+		}),
+	})
+	if patchResp.Status != 200 {
+		t.Fatalf("expected 200 on PATCH /preferences, got %d", patchResp.Status)
+	}
+	if _, ok, _ := plat.KVGet(ctx, "prefs:mailbox:42"); !ok {
+		t.Fatalf("expected prefs:mailbox:42 in KV")
+	}
+
+	// Verify OnEvent respects notify_new_mail=false and notify_login_alerts=false
+	msgPayload, _ := json.Marshal(bot.MessageReceivedData{
+		MailboxID: 42,
+		Folder:    "INBOX",
+		UID:       10,
+		From:      "bob@example.com",
+		Subject:   "Hello",
+	})
+	if err := app.OnEvent(ctx, bot.PluginEventEnvelope{
+		EventType: bot.EventMessageReceived,
+		Timestamp: plat.nowUnix,
+		Payload:   msgPayload,
+	}); err != nil {
+		t.Fatalf("OnEvent message.received: %v", err)
+	}
+	loginPayload, _ := json.Marshal(bot.LoginAnomalyData{
+		Email:    "alice@example.com",
+		IP:       "1.2.3.4",
+		Attempts: 5,
+		Reason:   "bad_password",
+	})
+	if err := app.OnEvent(ctx, bot.PluginEventEnvelope{
+		EventType: bot.EventAuthLoginFailedAnomaly,
+		Timestamp: plat.nowUnix,
+		Payload:   loginPayload,
+	}); err != nil {
+		t.Fatalf("OnEvent login_anomaly: %v", err)
+	}
+	if tgSentCount != 0 {
+		t.Fatalf("expected 0 Telegram notifications when KV prefs disable them, got %d", tgSentCount)
+	}
+}

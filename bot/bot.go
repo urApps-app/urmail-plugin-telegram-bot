@@ -327,6 +327,25 @@ func (b *Bot) HandleEvent(ctx context.Context, ev EventEnvelope) error {
 	}
 }
 
+type telegramMailboxPrefsStore interface {
+	GetTelegramMailboxPrefs(ctx context.Context, mailboxID int64) (TelegramMailboxPrefs, error)
+}
+
+func (b *Bot) mailboxNotificationPrefs(ctx context.Context, binding MailboxBinding) (notifyNewMail bool, includeAISummary bool, notifyLoginAlerts bool) {
+	notifyNewMail = binding.NotifyEnabled
+	includeAISummary = binding.AutoSummaryOnMatch
+	notifyLoginAlerts = true
+	store, ok := b.backend.(telegramMailboxPrefsStore)
+	if !ok || binding.MailboxID <= 0 {
+		return notifyNewMail, includeAISummary, notifyLoginAlerts
+	}
+	prefs, err := store.GetTelegramMailboxPrefs(ctx, binding.MailboxID)
+	if err != nil || !prefs.Saved {
+		return notifyNewMail, includeAISummary, notifyLoginAlerts
+	}
+	return prefs.NotifyNewMail, prefs.IncludeAISummary, prefs.NotifyLoginAlerts
+}
+
 func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev EventEnvelope, dc DispatchContext) error {
 	var data MessageReceivedData
 	if err := json.Unmarshal(ev.Data, &data); err != nil {
@@ -340,7 +359,8 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 
 	var firstErr error
 	for _, binding := range dc.MailboxBindings {
-		if !binding.NotifyEnabled {
+		notifyNewMail, includeAISummary, _ := b.mailboxNotificationPrefs(ctx, binding)
+		if !notifyNewMail {
 			continue
 		}
 		filter := dc.Tenant.DefaultFilters
@@ -377,8 +397,8 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 			lines = append(lines, fmt.Sprintf(msg.LabelAttachments+": %s", len(data.Attachments), strings.Join(attParts, ", ")))
 		}
 
-		// Auto-summary ONLY when binding opted in AND tenant policy allows summaries.
-		if binding.AutoSummaryOnMatch && policy.AllowsSummary() {
+		// Auto-summary ONLY when binding/KV prefs opted in AND tenant policy allows summaries.
+		if includeAISummary && policy.AllowsSummary() {
 			res, err := b.backend.SummarizeMail(ctx, MailRef{
 				TelegramChatID: binding.TelegramChatID,
 				MailboxID:      binding.MailboxID,
@@ -442,8 +462,19 @@ func (b *Bot) handleLoginAnomaly(ctx context.Context, botToken string, ev EventE
 		return nil
 	}
 
+	mutedChats := make(map[int64]bool)
+	for _, mb := range dc.MailboxBindings {
+		_, _, notifyLoginAlerts := b.mailboxNotificationPrefs(ctx, mb)
+		if !notifyLoginAlerts {
+			mutedChats[mb.TelegramChatID] = true
+		}
+	}
+
 	sentChats := make(map[int64]struct{})
 	sendToChat := func(chatID int64, locale string) {
+		if mutedChats[chatID] {
+			return
+		}
 		if _, done := sentChats[chatID]; done {
 			return
 		}
@@ -505,9 +536,20 @@ func (b *Bot) handleLoginChallenge(ctx context.Context, botToken string, ev Even
 		denyCB = denyCB[:maxCallbackDataBytes]
 	}
 
+	mutedChats := make(map[int64]bool)
+	for _, mb := range dc.MailboxBindings {
+		_, _, notifyLoginAlerts := b.mailboxNotificationPrefs(ctx, mb)
+		if !notifyLoginAlerts {
+			mutedChats[mb.TelegramChatID] = true
+		}
+	}
+
 	var firstErr error
 	sentChats := make(map[int64]struct{})
 	for _, pb := range dc.PanelBindings {
+		if mutedChats[pb.TelegramChatID] {
+			continue
+		}
 		if _, done := sentChats[pb.TelegramChatID]; done {
 			continue
 		}

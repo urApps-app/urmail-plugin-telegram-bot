@@ -674,6 +674,30 @@ func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ 
 	}, nil
 }
 
+type BindTokenCreateResult struct {
+	Token            string `json:"token"`
+	ExpiresAt        string `json:"expires_at,omitempty"`
+	ExpiresInSeconds int64  `json:"expires_in_seconds,omitempty"`
+}
+
+func (b *HostAPIBackend) CreateBindToken(ctx context.Context, mailboxID int64) (BindTokenCreateResult, error) {
+	var res BindTokenCreateResult
+	payload := map[string]any{
+		"mailbox_id": mailboxID,
+	}
+	if _, err := b.doAPI(ctx, "POST", "/api/plugin/v1/bind-tokens", payload, &res); err != nil {
+		return BindTokenCreateResult{}, err
+	}
+	res.Token = strings.TrimSpace(res.Token)
+	if res.Token == "" {
+		return BindTokenCreateResult{}, fmt.Errorf("core returned empty bind token")
+	}
+	if res.ExpiresInSeconds <= 0 {
+		res.ExpiresInSeconds = 900
+	}
+	return res, nil
+}
+
 func (b *HostAPIBackend) PreviewBindToken(ctx context.Context, token string) (BindPreviewResult, error) {
 	var res struct {
 		Token           string    `json:"token"`
@@ -1123,6 +1147,69 @@ func (b *HostAPIBackend) GetAttachmentData(ctx context.Context, mailboxID, uid i
 	var out HostAttachmentData
 	_, err := b.doAPI(ctx, "GET", path, nil, &out)
 	return out, err
+}
+
+type TelegramMailboxPrefs struct {
+	NotifyNewMail     bool `json:"notify_new_mail"`
+	IncludeAISummary  bool `json:"include_ai_summary"`
+	NotifyLoginAlerts bool `json:"notify_login_alerts"`
+	Saved             bool `json:"-"`
+}
+
+func defaultTelegramMailboxPrefs() TelegramMailboxPrefs {
+	return TelegramMailboxPrefs{
+		NotifyNewMail:     true,
+		IncludeAISummary:  false,
+		NotifyLoginAlerts: true,
+	}
+}
+
+func telegramMailboxPrefsKVKey(mailboxID int64) string {
+	return fmt.Sprintf("prefs:mailbox:%d", mailboxID)
+}
+
+func (b *HostAPIBackend) GetTelegramMailboxPrefs(ctx context.Context, mailboxID int64) (TelegramMailboxPrefs, error) {
+	prefs := defaultTelegramMailboxPrefs()
+	if mailboxID <= 0 {
+		return prefs, nil
+	}
+	raw, ok, err := b.platform.KVGet(ctx, telegramMailboxPrefsKVKey(mailboxID))
+	if err != nil {
+		return prefs, err
+	}
+	if !ok || len(raw) == 0 {
+		return prefs, nil
+	}
+	if err := json.Unmarshal(raw, &prefs); err != nil {
+		return defaultTelegramMailboxPrefs(), err
+	}
+	prefs.Saved = true
+	return prefs, nil
+}
+
+func (b *HostAPIBackend) UpdateTelegramMailboxPrefs(ctx context.Context, mailboxID int64, patch map[string]any) (TelegramMailboxPrefs, error) {
+	prefs, err := b.GetTelegramMailboxPrefs(ctx, mailboxID)
+	if err != nil {
+		return prefs, err
+	}
+	if v, ok := patch["notify_new_mail"].(bool); ok {
+		prefs.NotifyNewMail = v
+	}
+	if v, ok := patch["include_ai_summary"].(bool); ok {
+		prefs.IncludeAISummary = v
+	}
+	if v, ok := patch["notify_login_alerts"].(bool); ok {
+		prefs.NotifyLoginAlerts = v
+	}
+	raw, err := json.Marshal(prefs)
+	if err != nil {
+		return prefs, err
+	}
+	if err := b.platform.KVPut(ctx, telegramMailboxPrefsKVKey(mailboxID), raw, 0); err != nil {
+		return prefs, err
+	}
+	prefs.Saved = true
+	return prefs, nil
 }
 
 func (b *HostAPIBackend) GetMailboxPreferences(ctx context.Context, mailboxID int64) (map[string]any, error) {

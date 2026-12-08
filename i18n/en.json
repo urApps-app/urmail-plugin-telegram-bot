@@ -33,5 +33,12 @@
   "plugin.telegram.action.test.ok": "Telegram Bot connection succeeded",
   "plugin.telegram.action.test.failed": "Telegram Bot connection test failed",
   "plugin.telegram.action.test.missing_token": "Bot Token is not configured",
-  "plugin.telegram.action.test.webhook_failed": "Failed to sync Telegram webhook"
+  "plugin.telegram.action.test.webhook_failed": "Failed to sync Telegram webhook",
+  "plugin.telegram.slot.app": "Telegram Bot",
+  "plugin.telegram.slot.app_title": "Telegram Bot Connection",
+  "plugin.telegram.slot.settings_nav": "Telegram Bot",
+  "plugin.telegram.slot.settings_nav_title": "Telegram Bot Connection & Notifications",
+  "plugin.telegram.unlinked": "Telegram account unlinked",
+  "plugin.telegram.link_code_ready": "One-time link code generated",
+  "plugin.telegram.preferences_saved": "Telegram notification preferences saved"
 }

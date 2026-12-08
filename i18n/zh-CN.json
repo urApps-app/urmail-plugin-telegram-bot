@@ -33,5 +33,12 @@
   "plugin.telegram.action.test.ok": "Telegram Bot 连接正常",
   "plugin.telegram.action.test.failed": "Telegram Bot 连接测试失败",
   "plugin.telegram.action.test.missing_token": "尚未配置 Bot Token",
-  "plugin.telegram.action.test.webhook_failed": "Webhook 同步失败"
+  "plugin.telegram.action.test.webhook_failed": "Webhook 同步失败",
+  "plugin.telegram.slot.app": "Telegram 机器人",
+  "plugin.telegram.slot.app_title": "Telegram 机器人绑定",
+  "plugin.telegram.slot.settings_nav": "Telegram 机器人",
+  "plugin.telegram.slot.settings_nav_title": "Telegram 机器人绑定与通知设置",
+  "plugin.telegram.unlinked": "已解绑 Telegram 账号",
+  "plugin.telegram.link_code_ready": "一次性绑定码已生成",
+  "plugin.telegram.preferences_saved": "Telegram 通知偏好已保存"
 }

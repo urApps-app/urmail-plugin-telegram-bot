@@ -209,7 +209,7 @@ func (p *WASMPlugin) handleMailboxStatus(ctx context.Context, req PluginHTTPRequ
 	if err == nil {
 		bindings = dctx.MailboxBindings
 	}
-	prefs, _ := p.backend.GetMailboxPreferences(ctx, mailboxID)
+	prefs, _ := p.backend.GetTelegramMailboxPrefs(ctx, mailboxID)
 	return jsonResp(200, map[string]any{
 		"configured":   configured,
 		"mode":         mode,
@@ -224,22 +224,21 @@ func (p *WASMPlugin) handleMailboxLinkCode(ctx context.Context, req PluginHTTPRe
 	if mailboxID <= 0 {
 		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
 	}
-	code := "tg_" + fmt.Sprintf("%x", p.platform.RandomBytes(8))
-	payload, _ := json.Marshal(map[string]any{
-		"mailbox_id": mailboxID,
-		"created_at": p.platform.NowUnix(),
-	})
-	_ = p.platform.KVPut(ctx, "link_code:"+code, payload, 900)
+	res, err := p.backend.CreateBindToken(ctx, mailboxID)
+	if err != nil {
+		return jsonResp(502, map[string]string{"error": err.Error()})
+	}
 	cfg, _ := p.backend.LoadCachedConfig(ctx)
 	deepLink := ""
 	if cfg.BotUsername != "" {
-		deepLink = "https://t.me/" + strings.TrimPrefix(cfg.BotUsername, "@") + "?start=bind_" + code
+		deepLink = "https://t.me/" + strings.TrimPrefix(cfg.BotUsername, "@") + "?start=bind_" + res.Token
 	}
 	return jsonResp(200, map[string]any{
-		"code":               code,
+		"code":               res.Token,
 		"bot_username":       cfg.BotUsername,
 		"deep_link":          deepLink,
-		"expires_in_seconds": 900,
+		"expires_in_seconds": res.ExpiresInSeconds,
+		"expires_at":         res.ExpiresAt,
 	})
 }
 
@@ -282,7 +281,7 @@ func (p *WASMPlugin) handleMailboxPreferences(ctx context.Context, req PluginHTT
 	if err := decodeJSONBody(req.BodyB64, &patch); err != nil {
 		return jsonResp(400, map[string]string{"error": "invalid json"})
 	}
-	updated, err := p.backend.UpdateMailboxPreferences(ctx, mailboxID, patch)
+	updated, err := p.backend.UpdateTelegramMailboxPrefs(ctx, mailboxID, patch)
 	if err != nil {
 		return jsonResp(500, map[string]string{"error": err.Error()})
 	}
