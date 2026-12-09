@@ -61,8 +61,8 @@ func TestManifest(t *testing.T) {
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
-	if manifest.Version != "2.6.0" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.6.0")
+	if manifest.Version != "2.6.1" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.6.1")
 	}
 	for _, loc := range []string{"zh-CN", "en"} {
 		meta, ok := manifest.I18n[loc]

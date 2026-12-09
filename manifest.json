@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "i18n": {
@@ -168,15 +168,6 @@
             "method": "POST",
             "rpc_path": "/link-code",
             "variant": "outline"
-          },
-          {
-            "id": "unlink",
-            "label": "Unlink Telegram",
-            "label_key": "plugin.telegram.ui.unlink_telegram",
-            "method": "POST",
-            "rpc_path": "/unlink",
-            "variant": "destructive",
-            "refresh": true
           }
         ]
       }
