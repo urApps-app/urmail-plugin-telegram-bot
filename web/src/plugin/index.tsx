@@ -33,9 +33,16 @@ export function activate(ctx: UrMailPluginContext): () => void {
     },
   );
 
+  const unregisterApp = ctx.regions.register("workspace.app.telegram-bot", {
+    id: "telegram-bot-app",
+    priority: 50,
+    render: () => <TelegramSettingsPanel ctx={ctx} />,
+  });
+
   return () => {
     unregisterSettingsTab();
     unregisterShellNav();
+    unregisterApp();
     ctx.regions.removeAll();
     ctx.hooks.removeAll();
   };

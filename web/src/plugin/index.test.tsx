@@ -24,14 +24,16 @@ vi.mock("@urmail/ui", () => ({
 import activate from "./index";
 
 describe("telegram-bot ESM plugin entry", () => {
-  it("registers workspace.settings.tabs and workspace.shell.nav and loads i18n", () => {
+  it("registers workspace.settings.tabs, workspace.shell.nav, and workspace.app.telegram-bot and loads i18n", () => {
     const unregisterSettings = vi.fn();
     const unregisterNav = vi.fn();
+    const unregisterApp = vi.fn();
     const register = vi
       .fn()
       .mockReturnValueOnce(unregisterSettings)
-      .mockReturnValueOnce(unregisterNav);
-    const removeAllRegions = vi.fn().mockReturnValue(2);
+      .mockReturnValueOnce(unregisterNav)
+      .mockReturnValueOnce(unregisterApp);
+    const removeAllRegions = vi.fn().mockReturnValue(3);
     const removeAllHooks = vi.fn().mockReturnValue(0);
     const loadI18n = vi.fn().mockResolvedValue({});
 
@@ -77,10 +79,15 @@ describe("telegram-bot ESM plugin entry", () => {
       "workspace.shell.nav",
       expect.objectContaining({ id: "telegram-bot-nav" }),
     );
+    expect(register).toHaveBeenCalledWith(
+      "workspace.app.telegram-bot",
+      expect.objectContaining({ id: "telegram-bot-app" }),
+    );
 
     deactivate();
     expect(unregisterSettings).toHaveBeenCalledTimes(1);
     expect(unregisterNav).toHaveBeenCalledTimes(1);
+    expect(unregisterApp).toHaveBeenCalledTimes(1);
     expect(removeAllRegions).toHaveBeenCalledTimes(1);
     expect(removeAllHooks).toHaveBeenCalledTimes(1);
   });

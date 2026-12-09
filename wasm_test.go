@@ -75,8 +75,8 @@ func TestManifest(t *testing.T) {
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
-	if manifest.Version != "3.0.0" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.0")
+	if manifest.Version != "3.0.1" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.1")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
