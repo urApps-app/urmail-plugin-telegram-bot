@@ -38,41 +38,45 @@ func TestManifest(t *testing.T) {
 	}
 
 	var manifest struct {
-		ID           string `json:"id"`
-		Version      string `json:"version"`
-		Kind         string `json:"kind"`
-		Publisher    string `json:"publisher"`
-		NavPlacement string `json:"nav_placement"`
-		I18n         map[string]struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			Readme      string `json:"readme"`
+		SchemaVersion int      `json:"schema_version"`
+		ID            string   `json:"id"`
+		Version       string   `json:"version"`
+		Kind          string   `json:"kind"`
+		Publisher     string   `json:"publisher"`
+		Provides      []string `json:"provides"`
+		Compatibility struct {
+			HostABI       string `json:"host_abi"`
+			HostAPI       string `json:"host_api"`
+			CoreSDK       string `json:"core_sdk"`
+			UrmailVersion string `json:"urmail_version"`
+			TestedUpTo    string `json:"tested_up_to"`
+		} `json:"compatibility"`
+		Frontend struct {
+			Entry       string   `json:"entry"`
+			Stylesheets []string `json:"stylesheets"`
+			RenderMode  string   `json:"render_mode"`
+		} `json:"frontend"`
+		I18n struct {
+			Textdomain string `json:"textdomain"`
+			LocalesDir string `json:"locales_dir"`
 		} `json:"i18n"`
-		HomeWidgets []struct {
-			ID             string          `json:"id"`
-			DefaultEnabled *bool           `json:"default_enabled"`
-			ConfigSchema   json.RawMessage `json:"config_schema"`
-		} `json:"home_widgets"`
+		NavPlacement   string            `json:"nav_placement"`
+		UISlots        []json.RawMessage `json:"ui_slots"`
+		CommandActions []json.RawMessage `json:"command_actions"`
+		HomeWidgets    []json.RawMessage `json:"home_widgets"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse manifest.json: %v", err)
 	}
 
+	if manifest.SchemaVersion != 4 {
+		t.Errorf("manifest.schema_version = %d, want 4", manifest.SchemaVersion)
+	}
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
-	if manifest.Version != "2.6.1" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "2.6.1")
-	}
-	for _, loc := range []string{"zh-CN", "en"} {
-		meta, ok := manifest.I18n[loc]
-		if !ok {
-			t.Errorf("manifest.i18n missing locale %q", loc)
-			continue
-		}
-		if meta.Name == "" || meta.Description == "" || meta.Readme == "" {
-			t.Errorf("manifest.i18n[%q] has empty field(s): %+v", loc, meta)
-		}
+	if manifest.Version != "3.0.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.0")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -80,17 +84,29 @@ func TestManifest(t *testing.T) {
 	if manifest.Publisher != "urmail-official" {
 		t.Errorf("manifest.publisher = %q, want %q", manifest.Publisher, "urmail-official")
 	}
-	if manifest.NavPlacement != "settings_only" {
-		t.Errorf("manifest.nav_placement = %q, want %q", manifest.NavPlacement, "settings_only")
+	if manifest.I18n.Textdomain != "plugin:telegram-bot" {
+		t.Errorf("manifest.i18n.textdomain = %q, want %q", manifest.I18n.Textdomain, "plugin:telegram-bot")
 	}
-	if len(manifest.HomeWidgets) == 0 || manifest.HomeWidgets[0].ID != "telegram_link_status" {
-		t.Fatalf("expected telegram_link_status home_widget, got %+v", manifest.HomeWidgets)
+	if manifest.I18n.LocalesDir != "i18n" {
+		t.Errorf("manifest.i18n.locales_dir = %q, want %q", manifest.I18n.LocalesDir, "i18n")
 	}
-	if manifest.HomeWidgets[0].DefaultEnabled == nil || !*manifest.HomeWidgets[0].DefaultEnabled {
-		t.Errorf("expected home_widgets[0].default_enabled = true")
+	if manifest.Compatibility.CoreSDK != "^2.0.0" {
+		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^2.0.0")
 	}
-	if len(manifest.HomeWidgets[0].ConfigSchema) == 0 {
-		t.Errorf("expected home_widgets[0].config_schema to be non-empty")
+	if manifest.Compatibility.TestedUpTo != "1.2.0" {
+		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "1.2.0")
+	}
+	if manifest.Frontend.Entry != "dist/index.mjs" {
+		t.Errorf("manifest.frontend.entry = %q, want %q", manifest.Frontend.Entry, "dist/index.mjs")
+	}
+	if manifest.Frontend.RenderMode != "esm" {
+		t.Errorf("manifest.frontend.render_mode = %q, want %q", manifest.Frontend.RenderMode, "esm")
+	}
+	if len(manifest.Provides) == 0 || manifest.Provides[0] != "approval.channel@1" {
+		t.Errorf("manifest.provides = %v, want [approval.channel@1]", manifest.Provides)
+	}
+	if manifest.NavPlacement != "" || len(manifest.UISlots) != 0 || len(manifest.CommandActions) != 0 || len(manifest.HomeWidgets) != 0 {
+		t.Errorf("deprecated v3 fields must be removed in manifest v4")
 	}
 }
 

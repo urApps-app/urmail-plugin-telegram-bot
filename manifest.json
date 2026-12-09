@@ -1,29 +1,27 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "2.6.1",
+  "version": "3.0.0",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "i18n": {
-    "zh-CN": {
-      "name": "Telegram 机器人",
-      "description": "官方 urMail Telegram 机器人插件：实时新邮件通知、按需 AI 摘要、快捷操作、回复/撰写邮件、推送 2FA 审批、管理员告警及平台运维状态。",
-      "readme": "在控制台配置来自 @BotFather 的 Bot Token 并测试连接后，成员即可在工作台设置中生成一次性绑定码，将个人邮箱与 Telegram 账号绑定，接收新邮件通知、AI 摘要、2FA 登录审批与快捷回复。"
-    },
-    "en": {
-      "name": "Telegram Bot",
-      "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
-      "readme": "Configure a Bot Token from @BotFather in Console and test the connection. Mailbox users can then generate a one-time link code in Workspace Settings to receive real-time email notifications, AI summaries, 2FA login approvals, and quick reply actions."
-    }
+    "textdomain": "plugin:telegram-bot",
+    "locales_dir": "i18n"
   },
   "license": "AGPL-3.0",
   "compatibility": {
     "host_abi": "^2.0.0",
     "host_api": "^1.0.0",
+    "core_sdk": "^2.0.0",
     "urmail_version": ">=1.0.0 <2.0.0",
-    "tested_up_to": "1.0.0"
+    "tested_up_to": "1.2.0"
+  },
+  "frontend": {
+    "entry": "dist/index.mjs",
+    "stylesheets": [],
+    "render_mode": "esm"
   },
   "host_capabilities": [
     "core:api@1",
@@ -93,61 +91,6 @@
     }
   ],
   "hooks": [],
-  "nav_placement": "settings_only",
-  "ui_slots": [
-    {
-      "id": "telegram_app",
-      "slot": "workspace.app@1",
-      "kind": "iframe_panel",
-      "label_key": "plugin.telegram.slot.app",
-      "title_key": "plugin.telegram.slot.app_title",
-      "icon": "send",
-      "path": "ui/index.html?slot=app",
-      "sandbox": ["allow-scripts"]
-    },
-    {
-      "id": "telegram_settings_nav",
-      "slot": "workspace.settings.nav@1",
-      "kind": "iframe_panel",
-      "label_key": "plugin.telegram.slot.settings_nav",
-      "title_key": "plugin.telegram.slot.settings_nav_title",
-      "icon": "send",
-      "path": "ui/index.html?slot=settings.nav",
-      "sandbox": ["allow-scripts"]
-    }
-  ],
-  "command_actions": [
-    {
-      "id": "telegram_settings",
-      "label_key": "plugin.telegram-bot.command.settings",
-      "keywords": ["telegram", "bot", "notifications", "2fa"],
-      "icon": "send",
-      "action": "navigate",
-      "route": "/workspace/settings?tab=plugin:telegram-bot"
-    }
-  ],
-  "home_widgets": [
-    {
-      "id": "telegram_link_status",
-      "title_key": "plugin.telegram-bot.widget.title",
-      "icon": "send",
-      "size": "1x1",
-      "kind": "declarative",
-      "rpc_path": "/widget",
-      "default_enabled": true,
-      "config_schema": {
-        "type": "object",
-        "properties": {
-          "hide_when_linked": {
-            "type": "boolean",
-            "title": "Hide widget once linked",
-            "title_key": "plugin.telegram-bot.widget.hide_when_linked",
-            "default": false
-          }
-        }
-      }
-    }
-  ],
   "user_settings_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Telegram Bot Preferences",
