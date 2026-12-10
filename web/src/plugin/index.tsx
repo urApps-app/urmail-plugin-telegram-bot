@@ -21,6 +21,8 @@ export function activate(ctx: UrMailPluginContext): () => void {
   const unregisterSettingsTab = ctx.regions.register("workspace.settings.tabs", {
     id: "telegram-bot-settings",
     priority: 50,
+    when: (regionCtx) =>
+      !regionCtx?.pluginId || regionCtx.pluginId === "telegram-bot",
     render: () => <TelegramSettingsPanel ctx={ctx} />,
   });
 

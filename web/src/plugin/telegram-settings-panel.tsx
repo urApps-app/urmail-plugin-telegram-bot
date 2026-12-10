@@ -102,7 +102,9 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
       error: false,
     });
     try {
-      const res = await ctx.api.post<LinkCodeResponse>(`${RPC_BASE}/link-code`);
+      const res = await ctx.api.post<LinkCodeResponse>(
+        "/api/v1/mailbox/connected-apps/telegram-bot/bind-token",
+      );
       const botHandle = res?.bot_username
         ? `@${res.bot_username.replace(/^@/, "")}`
         : t("plugin.telegram.ui.the_bot", "the bot");
