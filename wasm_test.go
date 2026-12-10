@@ -29,6 +29,77 @@ func TestWasmBuild(t *testing.T) {
 	if !bytes.Equal(data[:4], magic) {
 		t.Fatalf("invalid wasm magic header: got %x, want %x", data[:4], magic)
 	}
+	exports, err := parseWASMExports(data)
+	if err != nil {
+		t.Fatalf("parse wasm exports: %v", err)
+	}
+	for _, sym := range []string{"handle_http", "on_event", "on_tick", "on_action", "on_config_changed", "on_activate", "on_deactivate", "on_uninstall"} {
+		if !exports[sym] {
+			t.Errorf("compiled wasm missing required export %q", sym)
+		}
+	}
+}
+
+func parseWASMExports(raw []byte) (map[string]bool, error) {
+	if len(raw) < 8 || !bytes.Equal(raw[:4], []byte("\x00asm")) {
+		return nil, os.ErrInvalid
+	}
+	readULEB := func(pos int) (uint32, int, bool) {
+		var val uint32
+		var shift uint
+		for pos < len(raw) && shift < 35 {
+			b := raw[pos]
+			pos++
+			val |= uint32(b&0x7f) << shift
+			if b&0x80 == 0 {
+				return val, pos, true
+			}
+			shift += 7
+		}
+		return 0, pos, false
+	}
+	exports := make(map[string]bool)
+	pos := 8
+	for pos < len(raw) {
+		secID := raw[pos]
+		pos++
+		secLen, nextPos, ok := readULEB(pos)
+		if !ok {
+			return nil, os.ErrInvalid
+		}
+		pos = nextPos
+		end := pos + int(secLen)
+		if end > len(raw) {
+			return nil, os.ErrInvalid
+		}
+		if secID == 7 {
+			count, p, ok := readULEB(pos)
+			if !ok {
+				return nil, os.ErrInvalid
+			}
+			for i := uint32(0); i < count; i++ {
+				nameLen, np, ok := readULEB(p)
+				if !ok || np+int(nameLen) > end {
+					return nil, os.ErrInvalid
+				}
+				name := string(raw[np : np+int(nameLen)])
+				p = np + int(nameLen)
+				if p >= end {
+					return nil, os.ErrInvalid
+				}
+				p++
+				_, idxNext, ok := readULEB(p)
+				if !ok {
+					return nil, os.ErrInvalid
+				}
+				p = idxNext
+				exports[name] = true
+			}
+			return exports, nil
+		}
+		pos = end
+	}
+	return exports, nil
 }
 
 func TestManifest(t *testing.T) {
@@ -75,8 +146,8 @@ func TestManifest(t *testing.T) {
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
-	if manifest.Version != "3.0.2" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.2")
+	if manifest.Version != "3.0.3" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.3")
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -102,8 +173,8 @@ func TestManifest(t *testing.T) {
 	if manifest.Frontend.RenderMode != "esm" {
 		t.Errorf("manifest.frontend.render_mode = %q, want %q", manifest.Frontend.RenderMode, "esm")
 	}
-	if len(manifest.Provides) == 0 || manifest.Provides[0] != "approval.channel@1" {
-		t.Errorf("manifest.provides = %v, want [approval.channel@1]", manifest.Provides)
+	if len(manifest.Provides) != 0 {
+		t.Errorf("manifest.provides = %v, want empty", manifest.Provides)
 	}
 	if manifest.NavPlacement != "" || len(manifest.UISlots) != 0 || len(manifest.CommandActions) != 0 || len(manifest.HomeWidgets) != 0 {
 		t.Errorf("deprecated v3 fields must be removed in manifest v4")

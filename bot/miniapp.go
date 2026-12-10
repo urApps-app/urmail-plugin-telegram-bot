@@ -261,6 +261,11 @@ func (h *MiniAppHandler) ensureSecret(ctx context.Context) (string, error) {
 	if raw, ok, err := h.platform.KVGet(ctx, kvMiniAppSecretKey); err == nil && ok && len(raw) >= 16 {
 		return string(raw), nil
 	}
+	if raw, ok, err := h.platform.KVGet(ctx, legacyMiniAppSecKey); err == nil && ok && len(raw) >= 16 {
+		_ = h.platform.KVPut(ctx, kvMiniAppSecretKey, raw, 0)
+		_ = h.platform.KVDelete(ctx, legacyMiniAppSecKey)
+		return string(raw), nil
+	}
 	rnd := h.platform.RandomBytes(32)
 	if len(rnd) == 0 {
 		return "", errors.New("failed to generate miniapp secret")

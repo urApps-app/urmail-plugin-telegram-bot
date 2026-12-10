@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "i18n": {
@@ -28,9 +28,6 @@
     "core:kv@1",
     "net:http@1"
   ],
-  "provides": [
-    "approval.channel@1"
-  ],
   "wasm": {
     "memory_max_mb": 64,
     "call_timeout_ms": 5000,
@@ -38,14 +35,12 @@
     "max_instances": 8
   },
   "scopes": [
-    "ops:read",
-    "alerts:read"
+    "ops:read"
   ],
   "account_linking": true,
   "delegated_scopes": [
     "mail:read",
     "mail:send",
-    "ai:summarize",
     "auth:challenge:respond"
   ],
   "events": [
@@ -80,7 +75,7 @@
   "ticks": [
     {
       "name": "poll_updates",
-      "interval": "1s"
+      "interval": "5s"
     }
   ],
   "actions": [

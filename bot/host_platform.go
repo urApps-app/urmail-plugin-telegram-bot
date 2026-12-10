@@ -502,9 +502,11 @@ func NewHostAPIBackend(platform HostPlatform) *HostAPIBackend {
 }
 
 const (
-	kvConfigKey        = "__config__"
-	kvPollOffsetKey    = "poll_offset"
-	kvMiniAppSecretKey = "__miniapp_secret__"
+	kvConfigKey          = "secret:__config__"
+	legacyKVConfigKey    = "__config__"
+	kvPollOffsetKey      = "poll_offset"
+	kvMiniAppSecretKey   = "secret:__miniapp_secret__"
+	legacyMiniAppSecKey  = "__miniapp_secret__"
 )
 
 func (b *HostAPIBackend) doAPI(ctx context.Context, method, path string, reqBody, respBody any) (int, error) {
@@ -605,7 +607,11 @@ func (b *HostAPIBackend) SaveCachedConfig(ctx context.Context, cfg PluginConfigD
 	if err != nil {
 		return err
 	}
-	return b.platform.KVPut(ctx, kvConfigKey, raw, 0)
+	if err := b.platform.KVPut(ctx, kvConfigKey, raw, 0); err != nil {
+		return err
+	}
+	_ = b.platform.KVDelete(ctx, legacyKVConfigKey)
+	return nil
 }
 
 func (b *HostAPIBackend) GetSelfContentPolicy(ctx context.Context) ContentPolicy {

@@ -77,8 +77,9 @@ type WASMPlugin struct {
 	bot      *Bot
 	miniApp  *MiniAppHandler
 
-	mu         sync.Mutex
-	configured bool
+	mu                 sync.Mutex
+	configured         bool
+	lastConfigLoadUnix int64
 }
 
 // NewWASMPlugin constructs a WASMPlugin backed by platform.
@@ -113,10 +114,11 @@ func (p *WASMPlugin) Bot() *Bot {
 // EnsureConfigured loads the latest config from KV (or /api/plugin/v1/self/config)
 // into this WASM instance if not yet loaded.
 func (p *WASMPlugin) EnsureConfigured(ctx context.Context) error {
+	now := p.platform.NowUnix()
 	p.mu.Lock()
-	already := p.configured
+	fresh := p.configured && (now-p.lastConfigLoadUnix) < 30
 	p.mu.Unlock()
-	if already {
+	if fresh {
 		return nil
 	}
 
@@ -132,8 +134,10 @@ func (p *WASMPlugin) applyPluginConfig(cfg PluginConfigData) {
 	rc := cfg.ToRuntimeConfig()
 	p.tg.SetBaseURL(rc.APIBaseURL)
 	p.bot.ApplyRuntimeConfig(rc)
+	now := p.platform.NowUnix()
 	p.mu.Lock()
 	p.configured = true
+	p.lastConfigLoadUnix = now
 	p.mu.Unlock()
 }
 
@@ -149,17 +153,6 @@ func (p *WASMPlugin) OnConfigChanged(ctx context.Context, rawConfig []byte) erro
 		p.platform.Log("warn", "failed to cache plugin config in KV", map[string]any{"error": err.Error()})
 	}
 	p.applyPluginConfig(cfg)
-
-	rc := cfg.ToRuntimeConfig()
-	if rc.BotToken != "" {
-		hasMiniApp := strings.HasPrefix(rc.MiniAppURL, "https://")
-		zhCmds := defaultMenuCommands("zh-CN", hasMiniApp)
-		enCmds := defaultMenuCommands("en", hasMiniApp)
-		_ = p.tg.SetMyCommands(ctx, rc.BotToken, "", zhCmds)
-		_ = p.tg.SetMyCommands(ctx, rc.BotToken, "zh", zhCmds)
-		_ = p.tg.SetMyCommands(ctx, rc.BotToken, "en", enCmds)
-		_ = p.tg.SetChatMenuButton(ctx, rc.BotToken, "", "")
-	}
 	return nil
 }
 

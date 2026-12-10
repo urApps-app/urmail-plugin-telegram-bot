@@ -33,15 +33,24 @@ function preferredLocale(): string {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 async function loadCatalogue(locale: string): Promise<Record<string, string>> {
-  try {
-    const response = await request<Record<string, string>>(
-      `/api/v1/i18n/${encodeURIComponent(locale)}`,
+  const encoded = encodeURIComponent(locale);
+  const [coreRes, pluginRes] = await Promise.allSettled([
+    request<Record<string, string>>(`/api/v1/i18n/${encoded}`, {
+      cache: "no-cache",
+    }),
+    request<Record<string, string>>(
+      `/api/v1/i18n/plugins/telegram-bot/${encoded}`,
       { cache: "no-cache" },
-    );
-    return adaptCatalogue(response);
-  } catch {
-    return {};
+    ),
+  ]);
+  const merged: Record<string, string> = {};
+  if (coreRes.status === "fulfilled" && coreRes.value) {
+    Object.assign(merged, adaptCatalogue(coreRes.value));
   }
+  if (pluginRes.status === "fulfilled" && pluginRes.value) {
+    Object.assign(merged, adaptCatalogue(pluginRes.value));
+  }
+  return merged;
 }
 
 export function I18nProvider({
