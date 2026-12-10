@@ -36,6 +36,17 @@ vi.mock("@/lib/api/use-api-error-message", () => ({
     err instanceof Error ? err.message : "error",
 }));
 
+/**
+ * Session tokens travel in the access_token query parameter (the host strips
+ * Authorization). Mocks match on the URL without it; the dedicated test below
+ * asserts the token is actually sent.
+ */
+function apiPath(input: RequestInfo | URL): string {
+  const u = new URL(String(input), "https://urmail.test");
+  u.searchParams.delete("access_token");
+  return `${u.pathname}${u.search}`;
+}
+
 describe("TgAppPage", () => {
   const originalFetch = globalThis.fetch;
 
@@ -61,8 +72,8 @@ describe("TgAppPage", () => {
 
   it("walks unbound user through bind preview and explicit confirmation into inbox", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/tg-app/api/auth") {
+      const url = apiPath(input);
+      if (url === "/_plugin/telegram-bot/app/api/auth") {
         return new Response(
           JSON.stringify({
             token: "urmt_test_token",
@@ -74,7 +85,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url === "/tg-app/api/bind/preview") {
+      if (url === "/_plugin/telegram-bot/app/api/bind/preview") {
         return new Response(
           JSON.stringify({
             mode: "credentials",
@@ -87,7 +98,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url === "/tg-app/api/bind/confirm") {
+      if (url === "/_plugin/telegram-bot/app/api/bind/confirm") {
         return new Response(
           JSON.stringify({
             kind: "mailbox",
@@ -162,8 +173,8 @@ describe("TgAppPage", () => {
 
   it("marks an unread message as read when opened in Mini App", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/tg-app/api/auth") {
+      const url = apiPath(input);
+      if (url === "/_plugin/telegram-bot/app/api/auth") {
         return new Response(
           JSON.stringify({
             token: "urmt_test_token",
@@ -257,8 +268,8 @@ describe("TgAppPage", () => {
 
   it("lands ops-authorized panel-only admin directly on read-only Ops view", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/tg-app/api/auth") {
+      const url = apiPath(input);
+      if (url === "/_plugin/telegram-bot/app/api/auth") {
         return new Response(
           JSON.stringify({
             token: "urmt_ops_token",
@@ -270,7 +281,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url === "/tg-app/api/ops/status") {
+      if (url === "/_plugin/telegram-bot/app/api/ops/status") {
         return new Response(
           JSON.stringify({
             queue_depth: 3,
@@ -322,8 +333,8 @@ describe("TgAppPage", () => {
     const batchCalls: Array<{ url: string; body: unknown }> = [];
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url === "/tg-app/api/auth") {
+        const url = apiPath(input);
+        if (url === "/_plugin/telegram-bot/app/api/auth") {
           return new Response(
             JSON.stringify({
               token: "urmt_multi_token",
@@ -358,7 +369,7 @@ describe("TgAppPage", () => {
             { status: 200 },
           );
         }
-        if (url.startsWith("/tg-app/api/messages/unified")) {
+        if (url.startsWith("/_plugin/telegram-bot/app/api/messages/unified")) {
           return new Response(
             JSON.stringify({
               folder: "INBOX",
@@ -467,7 +478,7 @@ describe("TgAppPage", () => {
       expect(batchCalls.length).toBe(1);
     });
     expect(batchCalls[0].url).toBe(
-      "/tg-app/api/mailboxes/1/messages/batch-action",
+      "/_plugin/telegram-bot/app/api/mailboxes/1/messages/batch-action",
     );
     expect(batchCalls[0].body).toEqual({
       folder: "INBOX",
@@ -479,9 +490,9 @@ describe("TgAppPage", () => {
   it("clears search without stale query, shows recipients in Sent, prefers Reply-To, and exits detail on error", async () => {
     const requestedUrls: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
+      const url = apiPath(input);
       requestedUrls.push(url);
-      if (url === "/tg-app/api/auth") {
+      if (url === "/_plugin/telegram-bot/app/api/auth") {
         return new Response(
           JSON.stringify({
             token: "urmt_test_token",
@@ -655,9 +666,9 @@ describe("TgAppPage", () => {
 
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
+        const url = apiPath(input);
         requestedUrls.push(url);
-        if (url === "/tg-app/api/auth") {
+        if (url === "/_plugin/telegram-bot/app/api/auth") {
           return new Response(
             JSON.stringify({
               token: "urmt_test_token",
@@ -681,7 +692,7 @@ describe("TgAppPage", () => {
             { status: 200 },
           );
         }
-        if (url === "/tg-app/api/mailboxes/1/preferences") {
+        if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/preferences") {
           if (init?.method === "PATCH") {
             const patch = JSON.parse(String(init.body)) as {
               allow_all_remote_images?: boolean;
@@ -792,7 +803,7 @@ describe("TgAppPage", () => {
             { status: 200 },
           );
         }
-        if (url === "/tg-app/api/mailboxes/1/send") {
+        if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/send") {
           sendCalls.push(JSON.parse(String(init?.body)));
           return new Response(JSON.stringify({ status: "ok" }), {
             status: 200,
@@ -915,8 +926,8 @@ describe("TgAppPage", () => {
     sdkMocks.getTelegramWebApp.mockReturnValue(nativeWa);
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/tg-app/api/auth") {
+      const url = apiPath(input);
+      if (url === "/_plugin/telegram-bot/app/api/auth") {
         return new Response(
           JSON.stringify({
             token: "urmt_test_token",
@@ -937,7 +948,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/tg-app/api/mailboxes/1/messages?")) {
+      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -959,7 +970,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/tg-app/api/mailboxes/1/messages/99")) {
+      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages/99")) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -977,7 +988,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url === "/tg-app/api/mailboxes/1/preferences") {
+      if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/preferences") {
         return new Response(JSON.stringify({}), { status: 200 });
       }
       return new Response(
@@ -1053,8 +1064,8 @@ describe("TgAppPage", () => {
     sdkMocks.getTelegramWebApp.mockReturnValue(nativeWa);
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/tg-app/api/auth") {
+      const url = apiPath(input);
+      if (url === "/_plugin/telegram-bot/app/api/auth") {
         return new Response(
           JSON.stringify({
             token: "urmt_test_token",
@@ -1075,7 +1086,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/tg-app/api/mailboxes/1/messages?")) {
+      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -1087,7 +1098,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url === "/tg-app/api/mailboxes/1/preferences") {
+      if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/preferences") {
         return new Response(JSON.stringify({}), { status: 200 });
       }
       return new Response(
@@ -1111,8 +1122,8 @@ describe("TgAppPage", () => {
 
   it("expands HTML email iframe height from contentDocument even before onLoad fires", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/tg-app/api/auth") {
+      const url = apiPath(input);
+      if (url === "/_plugin/telegram-bot/app/api/auth") {
         return new Response(
           JSON.stringify({
             token: "urmt_test_token",
@@ -1133,7 +1144,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/tg-app/api/mailboxes/1/messages?")) {
+      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -1155,7 +1166,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/tg-app/api/mailboxes/1/messages/77")) {
+      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages/77")) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -1173,7 +1184,7 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url === "/tg-app/api/mailboxes/1/preferences") {
+      if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/preferences") {
         return new Response(JSON.stringify({}), { status: 200 });
       }
       return new Response(

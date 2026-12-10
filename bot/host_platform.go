@@ -96,6 +96,70 @@ func (c PluginConfigData) EffectiveNotifyAlerts() bool {
 	return true
 }
 
+// Legacy (plugin <= 3.0.x) public paths. Plugin 3.1.0 moved every public route
+// into the host's "/_plugin/<id>" namespace with plugin-relative paths.
+var (
+	legacyMiniAppPaths = map[string]bool{"/tg-app": true}
+	legacyWebhookPaths = map[string]bool{
+		"/hooks/telegram/webhook": true,
+		"/telegram/webhook":       true,
+	}
+)
+
+// normalizeMiniAppURL rewrites a legacy ".../tg-app" Mini App URL to
+// ".../_plugin/telegram-bot/app" (query and fragment are preserved).
+func normalizeMiniAppURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	if legacyMiniAppPaths[strings.TrimRight(u.Path, "/")] {
+		u.Path = DefaultBasePath + routeApp
+		u.RawPath = ""
+		return u.String()
+	}
+	return raw
+}
+
+// normalizeWebhookURL maps legacy webhook paths to the namespaced route and
+// appends the webhook secret as the final path segment. The host drops the
+// X-Telegram-Bot-Api-Secret-Token header, so the secret travels in the URL.
+// URLs with a custom path (self-managed reverse proxy) are returned unchanged.
+func normalizeWebhookURL(raw, secret string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if legacyWebhookPaths[p] {
+		p = DefaultBasePath + routeWebhook
+	}
+	if secret != "" && strings.HasSuffix(p, DefaultBasePath+routeWebhook) {
+		p += "/" + secret
+	} else if p == strings.TrimRight(u.Path, "/") {
+		return raw
+	}
+	u.Path = p
+	u.RawPath = ""
+	return u.String()
+}
+
+// redactWebhookURL hides the secret path segment for display/logging.
+func redactWebhookURL(raw, secret string) string {
+	if secret == "" {
+		return raw
+	}
+	return strings.ReplaceAll(raw, "/"+secret, "")
+}
+
 // DeriveWebhookSecret deterministically derives a Telegram webhook secret_token
 // from the configured bot_token when no explicit secret is provided.
 func DeriveWebhookSecret(botToken string) string {
@@ -113,19 +177,20 @@ func (c PluginConfigData) ToRuntimeConfig() RuntimeConfig {
 	if baseURL == "" {
 		baseURL = "https://api.telegram.org"
 	}
-	miniApp := strings.TrimSpace(c.MiniAppURL)
+	miniApp := normalizeMiniAppURL(c.MiniAppURL)
 	if miniApp == "" && strings.TrimSpace(c.WebhookURL) != "" {
 		if u, err := url.Parse(strings.TrimSpace(c.WebhookURL)); err == nil && u.Scheme != "" && u.Host != "" {
-			miniApp = u.Scheme + "://" + u.Host + "/tg-app"
+			miniApp = u.Scheme + "://" + u.Host + DefaultBasePath + routeApp
 		}
 	}
+	webhookSecret := DeriveWebhookSecret(c.BotToken)
 	return RuntimeConfig{
 		Configured:    strings.TrimSpace(c.BotToken) != "",
 		BotToken:      strings.TrimSpace(c.BotToken),
 		BotUsername:   strings.TrimSpace(c.BotUsername),
 		Mode:          mode,
-		WebhookURL:    strings.TrimSpace(c.WebhookURL),
-		WebhookSecret: DeriveWebhookSecret(c.BotToken),
+		WebhookURL:    normalizeWebhookURL(c.WebhookURL, webhookSecret),
+		WebhookSecret: webhookSecret,
 		APIBaseURL:    baseURL,
 		MiniAppURL:    miniApp,
 		OpsChatIDs:    append([]int64(nil), c.OpsChatIDs...),
@@ -502,11 +567,11 @@ func NewHostAPIBackend(platform HostPlatform) *HostAPIBackend {
 }
 
 const (
-	kvConfigKey          = "secret:__config__"
-	legacyKVConfigKey    = "__config__"
-	kvPollOffsetKey      = "poll_offset"
-	kvMiniAppSecretKey   = "secret:__miniapp_secret__"
-	legacyMiniAppSecKey  = "__miniapp_secret__"
+	kvConfigKey         = "secret:__config__"
+	legacyKVConfigKey   = "__config__"
+	kvPollOffsetKey     = "poll_offset"
+	kvMiniAppSecretKey  = "secret:__miniapp_secret__"
+	legacyMiniAppSecKey = "__miniapp_secret__"
 )
 
 func (b *HostAPIBackend) doAPI(ctx context.Context, method, path string, reqBody, respBody any) (int, error) {
@@ -593,12 +658,28 @@ func (b *HostAPIBackend) LoadCachedConfig(ctx context.Context) (PluginConfigData
 		if _, siteErr := b.doAPI(ctx, "GET", "/api/plugin/v1/self/site", nil, &site); siteErr == nil {
 			base := strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
 			if strings.HasPrefix(base, "https://") {
-				cfg.MiniAppURL = base + "/tg-app"
+				cfg.MiniAppURL = base + DefaultBasePath + routeApp
 			}
 		}
 	}
 	_ = b.SaveCachedConfig(ctx, cfg)
 	return cfg, nil
+}
+
+// DefaultWebhookURL derives "<site base_url>/_plugin/telegram-bot/webhook/<secret>"
+// from the platform site URL; it returns "" when no https base URL is known.
+func (b *HostAPIBackend) DefaultWebhookURL(ctx context.Context, secret string) string {
+	var site struct {
+		BaseURL string `json:"base_url"`
+	}
+	if _, err := b.doAPI(ctx, "GET", "/api/plugin/v1/self/site", nil, &site); err != nil {
+		return ""
+	}
+	base := strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
+	if !strings.HasPrefix(base, "https://") {
+		return ""
+	}
+	return normalizeWebhookURL(base+DefaultBasePath+routeWebhook, secret)
 }
 
 // SaveCachedConfig persists PluginConfigData into Host KV for sibling WASM instances.

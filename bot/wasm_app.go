@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,12 +13,24 @@ import (
 )
 
 // PluginHTTPRequest mirrors sdk/plugin-go.HTTPRequest.
+//
+// Path is relative to the plugin namespace (e.g. "/webhook" for the external
+// URL "/_plugin/telegram-bot/webhook"). BasePath is the external namespace
+// prefix ("/_plugin/telegram-bot"); it is empty for host-internal calls (the
+// mailbox bridge), which carry host-authenticated X-Urmail-* identity headers.
+//
+// Header contract: for public routes the host forwards only a fixed allowlist
+// (Content-Type, Content-Length, Accept, Accept-Language, User-Agent,
+// X-Request-Id, If-None-Match, If-Modified-Since, Range, Origin, Referer).
+// Cookie, Authorization, X-Forwarded-* and X-Urmail-* never reach the plugin on
+// public routes, so no public route may depend on them.
 type PluginHTTPRequest struct {
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Query   string            `json:"query,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
-	BodyB64 string            `json:"body_b64,omitempty"`
+	Method   string            `json:"method"`
+	Path     string            `json:"path"`
+	BasePath string            `json:"base_path,omitempty"`
+	Query    string            `json:"query,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	BodyB64  string            `json:"body_b64,omitempty"`
 }
 
 // PluginHTTPResponse mirrors sdk/plugin-go.HTTPResponse.
@@ -157,9 +170,24 @@ func (p *WASMPlugin) OnConfigChanged(ctx context.Context, rawConfig []byte) erro
 }
 
 // HandleHTTP handles the handle_http WASM export.
+//
+// Public (external) routes are declared in manifest.json and matched by the
+// host on the plugin-relative path:
+//
+//	POST /webhook[/<secret>]  Telegram webhook
+//	GET  /app                 Mini App static page (served by the host)
+//	*    /app/api/...         Mini App API (session token, see miniapp.go)
+//
+// Every other path (/status, /widget, /preferences, /links/..., /link-code,
+// /unlink) is only reachable through the host-internal mailbox bridge, which
+// sets X-Urmail-Mailbox-ID after authenticating the mailbox session.
 func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
 	_ = p.EnsureConfigured(ctx)
-	pathOnly, _, _ := strings.Cut(req.Path, "?")
+	if req.Query == "" {
+		req.Query = rawQueryFromPath(req)
+	}
+	pathOnly := relativeRequestPath(req)
+	req.Path = pathOnly
 
 	switch {
 	case req.Method == "GET" && pathOnly == "/healthz":
@@ -171,10 +199,10 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) Plug
 			"mode":       mode,
 		})
 
-	case req.Method == "POST" && (pathOnly == "/hooks/telegram/webhook" || pathOnly == "/telegram/webhook"):
-		return p.handleWebhook(ctx, req)
+	case req.Method == "POST" && underPath(pathOnly, routeWebhook):
+		return p.handleWebhook(ctx, req, strings.TrimPrefix(strings.TrimPrefix(pathOnly, routeWebhook), "/"))
 
-	case strings.HasPrefix(pathOnly, tgAppAPIPrefix):
+	case underPath(pathOnly, routeAppAPI):
 		return p.miniApp.Handle(ctx, req)
 
 	case req.Method == "GET" && pathOnly == "/status":
@@ -185,6 +213,9 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) Plug
 
 	case req.Method == "POST" && pathOnly == "/link-code":
 		return p.handleMailboxLinkCode(ctx, req)
+
+	case req.Method == "POST" && pathOnly == "/bind-info":
+		return p.handleMailboxBindInfo(ctx, req)
 
 	case req.Method == "POST" && pathOnly == "/unlink":
 		return p.handleMailboxUnlinkAll(ctx, req)
@@ -202,6 +233,57 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) Plug
 	return jsonResp(404, map[string]string{"error": "NOT_FOUND"})
 }
 
+// Plugin-relative route paths (manifest routes[].path) and the external
+// namespace prefix. The prefix is fixed by plugin id; req.BasePath is preferred
+// when the host supplies it.
+const (
+	DefaultBasePath = "/_plugin/telegram-bot"
+	routeWebhook    = "/webhook"
+	routeApp        = "/app"
+	routeAppAPI     = "/app/api"
+)
+
+// underPath reports whether p equals prefix or is a sub-path of it.
+func underPath(p, prefix string) bool {
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
+// relativeRequestPath returns the query-less, plugin-relative request path.
+// Hosts pass relative paths; as a hedge, a leading BasePath is stripped.
+func relativeRequestPath(req PluginHTTPRequest) string {
+	p, _, _ := strings.Cut(req.Path, "?")
+	if base := strings.TrimRight(strings.TrimSpace(req.BasePath), "/"); base != "" && underPath(p, base) {
+		p = strings.TrimPrefix(p, base)
+	}
+	if p == "" {
+		p = "/"
+	}
+	return p
+}
+
+func rawQueryFromPath(req PluginHTTPRequest) string {
+	if _, after, ok := strings.Cut(req.Path, "?"); ok {
+		return after
+	}
+	return ""
+}
+
+var basePathPattern = regexp.MustCompile(`^/_plugin/[A-Za-z0-9._~-]+$`)
+
+// basePathFor returns the external namespace prefix for req.
+func basePathFor(req PluginHTTPRequest) string {
+	base := strings.TrimRight(strings.TrimSpace(req.BasePath), "/")
+	if basePathPattern.MatchString(base) {
+		return base
+	}
+	return DefaultBasePath
+}
+
+// mailboxIDFromHeaders reads the mailbox identity set by the host-internal
+// mailbox bridge (after it authenticated the mailbox session and stripped any
+// client-supplied X-Urmail-* headers). It must only be used by handlers that
+// are NOT declared as public routes; the host removes X-Urmail-* from public
+// route requests, so a forged header can never satisfy it there.
 func mailboxIDFromHeaders(headers map[string]string) int64 {
 	raw := strings.TrimSpace(headerIgnoreCase(headers, "X-Urmail-Mailbox-ID"))
 	if raw == "" {
@@ -380,13 +462,78 @@ func (p *WASMPlugin) handleMailboxStatus(ctx context.Context, req PluginHTTPRequ
 		bindings = dctx.MailboxBindings
 	}
 	prefs, _ := p.backend.GetTelegramMailboxPrefs(ctx, mailboxID)
-	return jsonResp(200, map[string]any{
+	out := map[string]any{
 		"configured":   configured,
 		"mode":         mode,
 		"bot_username": cfg.BotUsername,
 		"links":        bindings,
 		"preferences":  prefs,
-	})
+	}
+	// Presentation data supplied by the plugin so the core/frontend stay
+	// generic: a plain chat link (no token) and a short usage hint.
+	if link := botChatURL(cfg.BotUsername, ""); link != "" {
+		out["deep_link_url"] = link
+	}
+	out["bind_hint"] = bindHint(cfg.BotUsername)
+	return jsonResp(200, out)
+}
+
+// bindTokenPattern bounds what /bind-info will echo back into a URL: the core
+// mints lowercase-hex tokens, so anything else is rejected rather than escaped.
+var bindTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
+
+// botUsernamePattern matches a Telegram bot handle without the leading "@".
+var botUsernamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{3,31}$`)
+
+// botChatURL builds the t.me link for the configured bot. With a non-empty
+// bindToken it is a deep link that starts the bind flow (/start bind_<token>).
+// It returns "" when no valid bot username is configured.
+func botChatURL(botUsername, bindToken string) string {
+	uname := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
+	if !botUsernamePattern.MatchString(uname) {
+		return ""
+	}
+	link := "https://t.me/" + uname
+	if bindToken != "" {
+		link += "?start=bind_" + url.QueryEscape(bindToken)
+	}
+	return link
+}
+
+func bindHint(botUsername string) string {
+	uname := strings.TrimPrefix(strings.TrimSpace(botUsername), "@")
+	if botUsernamePattern.MatchString(uname) {
+		return "Open @" + uname + " in Telegram and send /bind <token>, or use the deep link."
+	}
+	return "Open the Telegram bot and send /bind <token>."
+}
+
+// handleMailboxBindInfo answers the core's POST /bind-info RPC: given a freshly
+// minted bind token it returns how to present it (deep link, command, hint).
+// Only reachable through the host-internal mailbox bridge/call path.
+func (p *WASMPlugin) handleMailboxBindInfo(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	if mailboxIDFromHeaders(req.Headers) <= 0 {
+		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
+	}
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := decodeJSONBody(req.BodyB64, &in); err != nil {
+		return jsonResp(400, map[string]string{"error": "invalid body"})
+	}
+	token := strings.TrimSpace(in.Token)
+	if !bindTokenPattern.MatchString(token) {
+		return jsonResp(400, map[string]string{"error": "invalid token"})
+	}
+	cfg, _ := p.backend.LoadCachedConfig(ctx)
+	out := map[string]any{
+		"bind_command": "/bind " + token,
+		"bind_hint":    bindHint(cfg.BotUsername),
+	}
+	if link := botChatURL(cfg.BotUsername, token); link != "" {
+		out["deep_link_url"] = link
+	}
+	return jsonResp(200, out)
 }
 
 func (p *WASMPlugin) handleMailboxLinkCode(_ context.Context, req PluginHTTPRequest) PluginHTTPResponse {
@@ -447,7 +594,12 @@ func (p *WASMPlugin) handleMailboxPreferences(ctx context.Context, req PluginHTT
 	return jsonResp(200, map[string]any{"preferences": updated})
 }
 
-func (p *WASMPlugin) handleWebhook(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+// handleWebhook authenticates a Telegram update. The host strips every header
+// outside its allowlist (including X-Telegram-Bot-Api-Secret-Token), so the
+// webhook URL registered with Telegram embeds the secret as the last path
+// segment (/webhook/<secret>). The header is still honoured when a host (or a
+// reverse proxy in front of a self-hosted runtime) forwards it.
+func (p *WASMPlugin) handleWebhook(ctx context.Context, req PluginHTTPRequest, urlSecret string) PluginHTTPResponse {
 	if err := p.EnsureConfigured(ctx); err != nil {
 		return jsonResp(503, map[string]string{"error": "BOT_NOT_CONFIGURED"})
 	}
@@ -456,7 +608,7 @@ func (p *WASMPlugin) handleWebhook(ctx context.Context, req PluginHTTPRequest) P
 		return jsonResp(401, map[string]string{"error": "WEBHOOK_SECRET_NOT_CONFIGURED"})
 	}
 	got := headerIgnoreCase(req.Headers, "X-Telegram-Bot-Api-Secret-Token")
-	if !constantTimeEqualStr(got, secret) {
+	if !constantTimeEqualStr(urlSecret, secret) && !constantTimeEqualStr(got, secret) {
 		return jsonResp(401, map[string]string{"error": "UNAUTHORIZED"})
 	}
 	var upd TelegramUpdate
@@ -464,11 +616,13 @@ func (p *WASMPlugin) handleWebhook(ctx context.Context, req PluginHTTPRequest) P
 		return jsonResp(400, map[string]string{"error": "INVALID_UPDATE"})
 	}
 	if err := p.bot.HandleUpdate(ctx, upd); err != nil {
+		// Log the real cause server-side; never echo it to the caller (the
+		// webhook endpoint is public and error text can leak internals).
 		p.platform.Log("error", "failed to handle telegram webhook update", map[string]any{
 			"update_id": upd.UpdateID,
 			"error":     err.Error(),
 		})
-		return jsonResp(500, map[string]string{"error": err.Error()})
+		return jsonResp(500, map[string]string{"error": "WEBHOOK_PROCESSING_FAILED"})
 	}
 	return jsonResp(200, map[string]any{"ok": true})
 }
@@ -578,6 +732,9 @@ func (p *WASMPlugin) OnAction(ctx context.Context, req PluginActionRequest) Plug
 				Error:      err.Error(),
 			}
 		}
+		if rc.Mode == ModeWebhook && rc.WebhookURL == "" {
+			rc.WebhookURL = p.backend.DefaultWebhookURL(ctx, rc.WebhookSecret)
+		}
 		if rc.Mode == ModeWebhook && rc.WebhookURL != "" {
 			if err := p.tg.SetWebhook(ctx, rc.BotToken, rc.WebhookURL, rc.WebhookSecret); err != nil {
 				return PluginActionResponse{
@@ -600,7 +757,8 @@ func (p *WASMPlugin) OnAction(ctx context.Context, req PluginActionRequest) Plug
 			"bot_username": me.Username,
 			"first_name":   me.FirstName,
 			"mode":         rc.Mode,
-			"webhook_url":  rc.WebhookURL,
+			"webhook_url":  redactWebhookURL(rc.WebhookURL, rc.WebhookSecret),
+			"mini_app_url": rc.MiniAppURL,
 		})
 		return PluginActionResponse{
 			OK:         true,

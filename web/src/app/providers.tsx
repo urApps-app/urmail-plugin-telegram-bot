@@ -12,7 +12,9 @@ import { request } from "@/lib/api/client";
 import { adaptCatalogue } from "./catalogue";
 
 export const FALLBACK_LOCALE = "zh-CN";
-export const LOCALE_STORAGE_KEY = "urmail.locale";
+// Plugin-owned key: the page shares an origin with urMail, so it must never use
+// (or overwrite) core storage keys such as "urmail.locale".
+export const LOCALE_STORAGE_KEY = "urmail_tg_app_locale";
 
 interface I18nContextValue {
   locale: string;

@@ -5,7 +5,7 @@ Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/ur
 ## Features
 
 - Real-time new email notifications and on-demand AI summaries
-- Quick actions, reply/compose, and Telegram Mini App (`/tg-app`)
+- Quick actions, reply/compose, and Telegram Mini App (`/_plugin/telegram-bot/app`)
 - Push 2FA login approval challenges (`approval.channel@1`)
 - Platform ops status (`/ops`) and admin alerts
 
@@ -21,12 +21,74 @@ Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/ur
 ### Commands
 
 ```bash
-make test       # Run Go unit and WASM build/manifest/i18n tests
+make test       # Check manifest/package.json version parity, run Go unit and WASM build/manifest/i18n tests
+make check-version  # manifest.json and web/package.json must carry the same version
 make build-web  # Build the Telegram Mini App frontend (web/dist)
 make build      # Build web frontend and plugin.wasm (GOOS=wasip1 GOARCH=wasm)
 make pack       # Stage assets and pack signed dist/telegram-bot.urplug
 make clean      # Remove build artifacts
 ```
+
+## Public routes (since 3.1.0)
+
+urMail serves every plugin route under a per-plugin namespace: the external URL is
+`/_plugin/<plugin_id>` plus the manifest `routes[].path`, and the plugin receives the
+**relative** path (`HTTPRequest.Path`) together with `BasePath` (`/_plugin/telegram-bot`).
+
+| Manifest route | External URL | Purpose |
+| --- | --- | --- |
+| `/webhook` (http) | `https://<domain>/_plugin/telegram-bot/webhook/<secret>` | Telegram webhook |
+| `/app` (static) | `https://<domain>/_plugin/telegram-bot/app` | Mini App page |
+| `/app/api` (http) | `https://<domain>/_plugin/telegram-bot/app/api/...` | Mini App API |
+
+The `/app` route declares `allowed_script_origins: ["https://telegram.org"]` (for
+`telegram-web-app.js`), nothing else.
+
+### Authentication model
+
+The host forwards only a fixed header allowlist to public routes (`Content-Type`,
+`Content-Length`, `Accept`, `Accept-Language`, `User-Agent`, `X-Request-Id`,
+`If-None-Match`, `If-Modified-Since`, `Range`, `Origin`, `Referer`). `Cookie`,
+`Authorization`, `X-Forwarded-*` and `X-Urmail-*` never reach the plugin, so:
+
+- **Webhook**: the secret is a path segment (`/webhook/<secret>`, derived from the bot
+  token); the `X-Telegram-Bot-Api-Secret-Token` header is still honoured if present.
+- **Mini App**: identity is Telegram `initData` (HMAC with the bot token, 5 minute
+  freshness) exchanged at `POST /app/api/auth` for a 30 minute plugin-signed session
+  token, sent as the `access_token` query parameter on later calls. No cookie, core
+  token, CSRF value or `X-Urmail-*` header is trusted or read.
+- **Mailbox settings panel** (`/status`, `/preferences`, `/links/...`, ...): not public
+  routes. They are reached only through urMail's authenticated mailbox bridge, which
+  sets `X-Urmail-Mailbox-ID` itself; without it the plugin answers 401.
+
+## Upgrading from 3.0.x to 3.1.0
+
+The Mini App and webhook URLs changed (route namespace migration). After the update:
+
+1. In **@BotFather** → your bot → *Bot Settings* → *Menu Button* / *Configure Mini App*,
+   set the Mini App URL to `https://<domain>/_plugin/telegram-bot/app`
+   (it used to be `https://<domain>/tg-app`).
+2. In urMail Console → Plugins → Telegram Bot, click **Test Connection** to re-register
+   the webhook. It is registered as
+   `https://<domain>/_plugin/telegram-bot/webhook/<secret>` (the old
+   `.../hooks/telegram/webhook` URL stops working). Stored legacy `webhook_url` /
+   `mini_app_url` values are rewritten automatically; leave `webhook_url` empty to use
+   the site URL.
+3. Update any reverse proxy / allow-list rules that referenced `/tg-app` or
+   `/hooks/telegram/webhook`.
+
+## Changelog
+
+### 3.1.0
+
+- **Breaking (URLs)**: routes moved into the `/_plugin/telegram-bot` namespace
+  (`/tg-app` → `/_plugin/telegram-bot/app`, `/tg-app/api` → `/_plugin/telegram-bot/app/api`,
+  `/hooks/telegram/webhook` → `/_plugin/telegram-bot/webhook/<secret>`). See the upgrade steps above.
+- Webhook secret moved into the URL path; Mini App session token moved to the
+  `access_token` query parameter (the host strips `Authorization`/custom headers).
+- Mini App no longer reads/clears core cookies, CSRF tokens or `urmail.*` storage keys.
+- Manifest: `compatibility.ui_contract: 1`, `routes[].auth: public`, `allowed_script_origins`,
+  empty `hooks` removed. Workspace ESM guards every entry point and uses only `--um-*` variables.
 
 ## License
 

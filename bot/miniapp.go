@@ -23,7 +23,10 @@ const (
 	miniAppSecretDomain      = "urmail-tg-miniapp-v1"
 	bindConfirmDomain        = "urmail-tg-bind-confirm-v1"
 	attachmentDownloadDomain = "urmail-tg-att-dl-v1"
-	tgAppAPIPrefix           = "/tg-app/api"
+	// miniAppTokenQueryParam carries the Mini App session token: the host strips
+	// the Authorization header from public routes, so the (30 minute, HMAC
+	// signed) token travels in the query string instead.
+	miniAppTokenQueryParam = "access_token"
 )
 
 var (
@@ -41,7 +44,7 @@ type TelegramWebAppUser struct {
 	LanguageCode string `json:"language_code,omitempty"`
 }
 
-// MiniAppClaims holds signed session claims for /tg-app/api/* endpoints.
+// MiniAppClaims holds signed session claims for /app/api/* endpoints.
 type MiniAppClaims struct {
 	TelegramUserID   int64  `json:"tg_user_id"`
 	TelegramUsername string `json:"tg_username,omitempty"`
@@ -237,7 +240,7 @@ func VerifyAttachmentDownloadToken(secret, token string, now time.Time) (*Attach
 	return &out, nil
 }
 
-// MiniAppHandler serves /tg-app/api/* endpoints inside the WASM plugin.
+// MiniAppHandler serves /app/api/* endpoints (relative to the plugin namespace) inside the WASM plugin.
 type MiniAppHandler struct {
 	platform HostPlatform
 	backend  *HostAPIBackend
@@ -277,9 +280,14 @@ func (h *MiniAppHandler) ensureSecret(ctx context.Context) (string, error) {
 	return secret, nil
 }
 
-// Handle routes /tg-app/api/* HTTP requests.
+// Handle routes /app/api/* HTTP requests (plugin-relative paths).
+//
+// Identity comes exclusively from (a) Telegram initData verified with an HMAC
+// over the bot token (POST /auth) and (b) the plugin-signed session token that
+// /auth returns. No cookie, Authorization-only or X-Urmail-* client header is
+// trusted for identity.
 func (h *MiniAppHandler) Handle(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
-	rel := strings.TrimPrefix(req.Path, tgAppAPIPrefix)
+	rel := strings.TrimPrefix(req.Path, routeAppAPI)
 	if rel == "" {
 		rel = "/"
 	}
@@ -293,7 +301,7 @@ func (h *MiniAppHandler) Handle(ctx context.Context, req PluginHTTPRequest) Plug
 		return h.handleDownloadByToken(ctx, tok)
 	}
 
-	// Require Bearer urmt_... for all other /tg-app/api/* routes.
+	// Require a urmt_... session token for all other /app/api/* routes.
 	claims, errResp := h.authenticate(ctx, req)
 	if errResp != nil {
 		return *errResp
@@ -325,13 +333,28 @@ func (h *MiniAppHandler) Handle(ctx context.Context, req PluginHTTPRequest) Plug
 	return jsonResp(404, map[string]string{"error": "NOT_FOUND"})
 }
 
+// miniAppSessionToken extracts the session token from the query string
+// (access_token) or, when a host does forward it, an Authorization bearer
+// header. Mailbox/tenant identity headers are never consulted.
+func miniAppSessionToken(req PluginHTTPRequest) string {
+	if q, err := url.ParseQuery(req.Query); err == nil {
+		if t := strings.TrimSpace(q.Get(miniAppTokenQueryParam)); t != "" {
+			return t
+		}
+	}
+	authHeader := strings.TrimSpace(headerIgnoreCase(req.Headers, "Authorization"))
+	if len(authHeader) > len("bearer ") && strings.EqualFold(authHeader[:len("bearer ")], "bearer ") {
+		return strings.TrimSpace(authHeader[len("bearer "):])
+	}
+	return ""
+}
+
 func (h *MiniAppHandler) authenticate(ctx context.Context, req PluginHTTPRequest) (*MiniAppClaims, *PluginHTTPResponse) {
-	authHeader := headerIgnoreCase(req.Headers, "Authorization")
-	if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+	token := miniAppSessionToken(req)
+	if token == "" {
 		r := jsonResp(401, map[string]string{"error": "UNAUTHORIZED"})
 		return nil, &r
 	}
-	token := strings.TrimSpace(authHeader[len("bearer "):])
 	secret, err := h.ensureSecret(ctx)
 	if err != nil {
 		r := jsonResp(500, map[string]string{"error": "INTERNAL_ERROR"})
@@ -986,7 +1009,7 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 			return jsonResp(500, map[string]string{"error": "INTERNAL_ERROR"})
 		}
 		return jsonResp(200, map[string]any{
-			"url":        tgAppAPIPrefix + "/download/" + url.PathEscape(dlTok),
+			"url":        basePathFor(req) + routeAppAPI + "/download/" + url.PathEscape(dlTok),
 			"expires_at": exp.Format(time.RFC3339),
 		})
 	}
@@ -1063,7 +1086,8 @@ func jsonResp(status int, v any) PluginHTTPResponse {
 	return PluginHTTPResponse{
 		Status: status,
 		Headers: map[string]string{
-			"Content-Type": "application/json",
+			"Content-Type":  "application/json",
+			"Cache-Control": "no-store",
 		},
 		BodyB64: base64.StdEncoding.EncodeToString(raw),
 	}

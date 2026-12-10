@@ -9,7 +9,7 @@ import {
 import { useLocation } from "react-router-dom";
 import i18n from "i18next";
 
-const CHUNK_RELOAD_TS_KEY = "urmail.chunk-reload-ts";
+const CHUNK_RELOAD_TS_KEY = "urmail_tg_app_chunk_reload_ts";
 const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 
 let preloadListenerInstalled = false;

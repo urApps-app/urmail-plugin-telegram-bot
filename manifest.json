@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "3.0.3",
+  "version": "3.1.0",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "i18n": {
@@ -16,7 +16,8 @@
     "host_api": "^1.0.0",
     "core_sdk": "^2.0.0",
     "urmail_version": ">=1.0.0 <2.0.0",
-    "tested_up_to": "1.2.0"
+    "tested_up_to": "1.2.0",
+    "ui_contract": 1
   },
   "frontend": {
     "entry": "dist/index.mjs",
@@ -54,19 +55,20 @@
   ],
   "routes": [
     {
-      "path_prefix": "/hooks/telegram/webhook",
+      "path": "/webhook",
       "kind": "http",
       "auth": "public"
     },
     {
-      "path_prefix": "/tg-app",
+      "path": "/app",
       "kind": "static",
-      "auth": "public"
+      "auth": "public",
+      "allowed_script_origins": ["https://telegram.org"]
     },
     {
-      "path_prefix": "/tg-app/api",
+      "path": "/app/api",
       "kind": "http",
-      "auth": "plugin_session"
+      "auth": "public"
     }
   ],
   "allowed_hosts": [
@@ -85,7 +87,6 @@
       "kind": "primary"
     }
   ],
-  "hooks": [],
   "user_settings_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Telegram Bot Preferences",
@@ -193,7 +194,7 @@
       "webhook_url": {
         "type": "string",
         "title": "Webhook URL",
-        "description": "Public HTTPS endpoint routed via Caddy to /hooks/telegram/webhook.",
+        "description": "Public HTTPS webhook endpoint. Leave empty to use https://<your-domain>/_plugin/telegram-bot/webhook (the secret path segment is added automatically). Click Test Connection after changing it.",
         "x-visible-when": { "field": "mode", "notEquals": "polling" }
       },
       "api_base_url": {
@@ -205,7 +206,7 @@
       "mini_app_url": {
         "type": "string",
         "title": "Mini App URL",
-        "description": "Public HTTPS URL for the Telegram Mini App (defaults to https://<host>/tg-app)."
+        "description": "Public HTTPS URL for the Telegram Mini App (defaults to https://<host>/_plugin/telegram-bot/app). Set the same URL in BotFather."
       },
       "ops_chat_ids": {
         "type": "array",

@@ -131,66 +131,11 @@ export function getApiErrorKey(
   return { key: fallbackKey, params: {} };
 }
 
-const SESSION_TOKEN_KEY = "urmail.session-token";
-const CSRF_TOKEN_KEY = "urmail.csrf-token";
-const MAILBOX_TOKEN_KEY = "urmail.mailbox-token";
-const CSRF_COOKIE_NAME = "urmail_csrf";
-
-let inMemorySessionToken: string | null = null;
-let inMemoryCsrfToken: string | null = null;
-
-export function readCookie(name: string): string | null {
-  if (typeof document === "undefined") return null;
-  const cookies = document.cookie ? document.cookie.split(";") : [];
-  for (const raw of cookies) {
-    const idx = raw.indexOf("=");
-    if (idx < 0) continue;
-    const key = raw.slice(0, idx).trim();
-    if (key === name) {
-      const value = raw.slice(idx + 1).trim();
-      try {
-        return decodeURIComponent(value);
-      } catch {
-        return value;
-      }
-    }
-  }
-  return null;
-}
-
-export function getSessionToken(): string | null {
-  return inMemorySessionToken;
-}
-
-export function setSessionToken(token: string, _remember = true): void {
-  inMemorySessionToken = token || null;
-}
-
-export function getCSRFToken(): string | null {
-  return readCookie(CSRF_COOKIE_NAME) || inMemoryCsrfToken;
-}
-
-export function setCSRFToken(csrf: string, _remember = true): void {
-  inMemoryCsrfToken = csrf || null;
-}
-
-export function clearAuth({ keepMailbox = false } = {}): void {
-  inMemorySessionToken = null;
-  inMemoryCsrfToken = null;
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.removeItem(SESSION_TOKEN_KEY);
-    window.localStorage.removeItem(CSRF_TOKEN_KEY);
-    window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    window.sessionStorage.removeItem(CSRF_TOKEN_KEY);
-    if (!keepMailbox) {
-      window.localStorage.removeItem(MAILBOX_TOKEN_KEY);
-      window.sessionStorage.removeItem(MAILBOX_TOKEN_KEY);
-    }
-  } catch {
-    // Ignore storage errors
-  }
-}
+// The Mini App page is a standalone document that merely shares an origin with
+// urMail. It never reads or clears core session state: no core cookies, no core
+// localStorage/sessionStorage keys, no core Authorization/CSRF tokens. Its only
+// identity is the plugin-signed session token (see tg-app-api.ts), and the
+// public i18n catalogue requests below are anonymous.
 
 export interface RequestOptions {
   cache?: RequestCache;
@@ -339,22 +284,14 @@ export async function request<T>(
   }
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
 
-  const token = getSessionToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const csrf = getCSRFToken();
-  if (csrf && method !== "GET") {
-    headers["X-CSRF-Token"] = csrf;
-  }
-
-  const cacheKey = etagCacheKey(method, path, token);
+  const cacheKey = etagCacheKey(method, path, null);
   try {
     const { response, fromCache, payload } = await revalidatingFetch<T>(
       path,
       {
         method,
         headers,
-        credentials: "include",
+        credentials: "omit",
         signal: composed.signal,
         cache: options.cache,
         body:

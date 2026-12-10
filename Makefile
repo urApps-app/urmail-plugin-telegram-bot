@@ -6,7 +6,7 @@ WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) \
 	web/tsconfig.json web/tsconfig.node.json web/vite.config.ts web/vite.plugin.config.ts
 GO_SOURCES := $(shell find . -name '*.go' -not -path './web/*' 2>/dev/null) go.mod $(wildcard go.sum)
 
-.PHONY: build-web build test pack clean
+.PHONY: build-web build test check-version pack clean
 
 build-web: web/dist/index.html dist/index.mjs
 
@@ -18,10 +18,18 @@ plugin.wasm: $(GO_SOURCES)
 
 build: build-web plugin.wasm
 
-test:
+# manifest.json and web/package.json must carry the same version.
+check-version:
+	@m=$$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' manifest.json | head -n1); \
+	p=$$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' web/package.json | head -n1); \
+	if [ -z "$$m" ] || [ "$$m" != "$$p" ]; then \
+		echo "version mismatch: manifest.json=$$m web/package.json=$$p" >&2; exit 1; \
+	fi; echo "version $$m"
+
+test: check-version
 	go test ./...
 
-pack: build
+pack: check-version build
 	@rm -rf dist/.stage
 	@mkdir -p dist/.stage/static dist/.stage/dist
 	cp manifest.json plugin.wasm dist/.stage/

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import type { UrMailPluginContext } from "@urmail/sdk";
 import { useExtensionTranslation } from "@urmail/i18n";
 import {
@@ -11,6 +11,57 @@ import {
   CardTitle,
   Switch,
 } from "@urmail/ui";
+
+// Layout uses only inline styles built from workspace-scoped UI contract
+// variables (this ESM panel runs in the workspace document) plus the
+// extension-owned namespace with literal fallbacks; no host utility classes or
+// undefined variables.
+const ui = {
+  stack: (gap: number): CSSProperties => ({
+    display: "flex",
+    flexDirection: "column",
+    gap,
+  }),
+  rowBetween: {
+    display: "flex",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
+  } as CSSProperties,
+  rowCenter: (justify = "flex-start"): CSSProperties => ({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: justify,
+    gap: 12,
+    flexWrap: "wrap",
+  }),
+  linkItem: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    padding: "8px 12px",
+    border: "1px solid var(--um-border)",
+    borderRadius: "var(--um-radius-md)",
+  } as CSSProperties,
+  title: { fontSize: 14, fontWeight: 500 } as CSSProperties,
+  muted: { fontSize: 12, color: "var(--um-ink-secondary)", margin: 0 } as CSSProperties,
+  label: { fontSize: 14, cursor: "pointer" } as CSSProperties,
+  codeBox: {
+    padding: 12,
+    border: "1px dashed var(--um-border)",
+    borderRadius: "var(--um-radius-md)",
+    background: "var(--um-surface-muted)",
+    fontFamily: "var(--um-ext-telegram-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace)",
+    fontSize: 12,
+    wordBreak: "break-all",
+  } as CSSProperties,
+  status: (error: boolean): CSSProperties => ({
+    fontSize: 12,
+    margin: 0,
+    color: error ? "var(--um-color-danger, #dc2626)" : "var(--um-ink-secondary)",
+  }),
+};
 
 const RPC_BASE = "/api/v1/mailbox/plugins/telegram-bot/rpc";
 
@@ -190,10 +241,11 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
   };
 
   return (
-    <div className="space-y-4">
+    <div style={ui.stack(16)}>
       <Card>
-        <CardHeader className="flex flex-row items-start justify-between gap-3">
-          <div className="space-y-1">
+        <CardHeader>
+          <div style={ui.rowBetween}>
+          <div style={ui.stack(4)}>
             <CardTitle>
               {t("plugin.telegram.slot.app_title", "Telegram Bot Connection")}
             </CardTitle>
@@ -217,17 +269,19 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
                 ? t("plugin.telegram.ui.bot_active", "Bot Active")
                 : t("plugin.telegram.ui.not_configured", "Not Configured")}
           </Badge>
+          </div>
         </CardHeader>
-        <CardContent className="space-y-3">
+        <CardContent>
+          <div style={ui.stack(12)}>
           {links.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
+            <p style={ui.muted}>
               {t(
                 "plugin.telegram.ui.no_linked_accounts",
                 "No Telegram account linked to this mailbox yet.",
               )}
             </p>
           ) : (
-            <div className="space-y-2">
+            <div style={ui.stack(8)}>
               {links.map((link) => {
                 const idStr = String(link.id);
                 const isConfirming = confirmUnlinkId === idStr;
@@ -235,15 +289,15 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
                 return (
                   <div
                     key={idStr}
-                    className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2"
+                    style={ui.linkItem}
                   >
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium">
+                    <div style={{ minWidth: 0 }}>
+                      <div style={ui.title}>
                         {link.telegram_username
                           ? `@${link.telegram_username}`
                           : `Chat #${link.telegram_chat_id ?? link.id}`}
                       </div>
-                      <div className="text-xs text-muted-foreground">
+                      <div style={ui.muted}>
                         {t("plugin.telegram.ui.chat_id_prefix", "Chat ID:")}{" "}
                         {link.telegram_chat_id ?? "-"}{" "}
                         {link.notify_enabled === false
@@ -251,7 +305,7 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
                           : t("plugin.telegram.ui.notifications_active", "(notifications active)")}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div style={{ ...ui.rowCenter(), gap: 8, flexShrink: 0 }}>
                       {isConfirming ? (
                         <>
                           <Button
@@ -290,7 +344,7 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div style={{ ...ui.rowCenter(), gap: 8 }}>
             <Button
               type="button"
               size="sm"
@@ -314,20 +368,17 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
           </div>
 
           {linkCodeText ? (
-            <div className="rounded-md border border-dashed border-border bg-muted/40 p-3 font-mono text-xs break-all">
+            <div style={ui.codeBox}>
               {linkCodeText}
             </div>
           ) : null}
 
           {linkStatus ? (
-            <p
-              className={`text-xs ${
-                linkStatus.error ? "text-destructive" : "text-muted-foreground"
-              }`}
-            >
+            <p style={ui.status(linkStatus.error)}>
               {linkStatus.text}
             </p>
           ) : null}
+          </div>
         </CardContent>
       </Card>
 
@@ -337,9 +388,10 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
             {t("plugin.telegram.ui.notification_preferences", "Notification Preferences")}
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <label htmlFor="tg-pref-new-mail" className="text-sm cursor-pointer">
+        <CardContent>
+          <div style={ui.stack(16)}>
+          <div style={ui.rowCenter("space-between")}>
+            <label htmlFor="tg-pref-new-mail" style={ui.label}>
               {t("plugin.telegram.ui.pref_new_mail", "Notify on new incoming email")}
             </label>
             <Switch
@@ -349,8 +401,8 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <label htmlFor="tg-pref-ai-summary" className="text-sm cursor-pointer">
+          <div style={ui.rowCenter("space-between")}>
+            <label htmlFor="tg-pref-ai-summary" style={ui.label}>
               {t(
                 "plugin.telegram.ui.pref_ai_summary",
                 "Include AI summary in notifications",
@@ -363,8 +415,8 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <label htmlFor="tg-pref-login-alerts" className="text-sm cursor-pointer">
+          <div style={ui.rowCenter("space-between")}>
+            <label htmlFor="tg-pref-login-alerts" style={ui.label}>
               {t(
                 "plugin.telegram.ui.pref_login_alerts",
                 "Receive 2FA approvals and login alerts",
@@ -377,7 +429,7 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
             />
           </div>
 
-          <div className="flex items-center gap-2 pt-1">
+          <div style={{ ...ui.rowCenter(), gap: 8, paddingTop: 4 }}>
             <Button
               type="button"
               size="sm"
@@ -389,14 +441,11 @@ export function TelegramSettingsPanel({ ctx }: { ctx: UrMailPluginContext }) {
           </div>
 
           {prefsStatus ? (
-            <p
-              className={`text-xs ${
-                prefsStatus.error ? "text-destructive" : "text-muted-foreground"
-              }`}
-            >
+            <p style={ui.status(prefsStatus.error)}>
               {prefsStatus.text}
             </p>
           ) : null}
+          </div>
         </CardContent>
       </Card>
     </div>

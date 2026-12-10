@@ -213,7 +213,7 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 		"bot_token":      botToken,
 		"bot_username":   "urmail_test_bot",
 		"mode":           "webhook",
-		"webhook_url":    "https://mail.example.com/hooks/telegram/webhook",
+		"webhook_url":    "https://mail.example.com/hooks/telegram/webhook", // legacy path: must be migrated
 		"ops_chat_ids":   []int64{1001},
 		"content_policy": "allow_send",
 	})
@@ -227,11 +227,26 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 		t.Fatalf("OnAction(test) failed: %s", actResp.Error)
 	}
 
-	// 2. Test webhook secret verification & update handling
+	// setWebhook must target the namespaced route with the secret in the path.
+	wantWebhook := "https://mail.example.com/_plugin/telegram-bot/webhook/" + bot.DeriveWebhookSecret(botToken)
+	foundSetWebhook := false
+	for _, hr := range plat.httpReqs {
+		if strings.HasSuffix(hr.URL, "/setWebhook") {
+			rawBody, _ := base64.StdEncoding.DecodeString(hr.BodyB64)
+			if strings.Contains(string(rawBody), wantWebhook) {
+				foundSetWebhook = true
+			}
+		}
+	}
+	if !foundSetWebhook {
+		t.Fatalf("setWebhook was not called with %q; calls: %+v", wantWebhook, plat.httpReqs)
+	}
+
+	// 2. Test webhook secret verification & update handling.
+	// The host strips X-Telegram-Bot-Api-Secret-Token, so the secret is a path segment.
 	badWebhook := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
 		Method:  "POST",
-		Path:    "/hooks/telegram/webhook",
-		Headers: map[string]string{"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+		Path:    "/webhook/wrong",
 		BodyB64: b64JSON(bot.TelegramUpdate{UpdateID: 1}),
 	})
 	if badWebhook.Status != 401 {
@@ -239,9 +254,9 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 	}
 
 	goodWebhook := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "POST",
-		Path:    "/hooks/telegram/webhook",
-		Headers: map[string]string{"X-Telegram-Bot-Api-Secret-Token": bot.DeriveWebhookSecret(botToken)},
+		Method:   "POST",
+		Path:     "/webhook/" + bot.DeriveWebhookSecret(botToken),
+		BasePath: "/_plugin/telegram-bot",
 		BodyB64: b64JSON(bot.TelegramUpdate{
 			UpdateID: 2,
 			Message: &bot.TelegramMessage{
@@ -256,19 +271,20 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 		t.Fatalf("expected 200 for valid webhook, got %d", goodWebhook.Status)
 	}
 
-	// 3. Test Mini App /tg-app/api/auth & authenticated endpoints
+	// 3. Test Mini App /app/api/auth & authenticated endpoints
 	initData := signTestInitData(botToken, bot.TelegramWebAppUser{
 		ID:           1001,
 		Username:     "alice",
 		LanguageCode: "en",
 	}, plat.nowUnix)
 	authResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "POST",
-		Path:    "/tg-app/api/auth",
-		BodyB64: b64JSON(map[string]string{"init_data": initData}),
+		Method:   "POST",
+		Path:     "/app/api/auth",
+		BasePath: "/_plugin/telegram-bot",
+		BodyB64:  b64JSON(map[string]string{"init_data": initData}),
 	})
 	if authResp.Status != 200 {
-		t.Fatalf("expected 200 for /tg-app/api/auth, got %d", authResp.Status)
+		t.Fatalf("expected 200 for /app/api/auth, got %d", authResp.Status)
 	}
 	var authOut struct {
 		Token         string `json:"token"`
@@ -280,24 +296,25 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 		t.Fatalf("unexpected auth output: %+v", authOut)
 	}
 
-	// Call /tg-app/api/ops/status with Bearer token
+	// Call /app/api/ops/status; the session token travels in the query string
+	// because the host strips the Authorization header.
 	opsResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "GET",
-		Path:    "/tg-app/api/ops/status",
-		Headers: map[string]string{"Authorization": "Bearer " + authOut.Token},
+		Method: "GET",
+		Path:   "/app/api/ops/status",
+		Query:  "access_token=" + url.QueryEscape(authOut.Token),
 	})
 	if opsResp.Status != 200 {
-		t.Fatalf("expected 200 for /tg-app/api/ops/status, got %d", opsResp.Status)
+		t.Fatalf("expected 200 for /app/api/ops/status, got %d", opsResp.Status)
 	}
 
-	// Call /tg-app/api/messages/unified
+	// Call /app/api/messages/unified
 	uniResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "GET",
-		Path:    "/tg-app/api/messages/unified",
-		Headers: map[string]string{"Authorization": "Bearer " + authOut.Token},
+		Method: "GET",
+		Path:   "/app/api/messages/unified",
+		Query:  "access_token=" + url.QueryEscape(authOut.Token),
 	})
 	if uniResp.Status != 200 {
-		t.Fatalf("expected 200 for /tg-app/api/messages/unified, got %d", uniResp.Status)
+		t.Fatalf("expected 200 for /app/api/messages/unified, got %d", uniResp.Status)
 	}
 
 	// 4. Test OnEvent auth.login_challenge.v1 + approval callback
@@ -317,9 +334,8 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 	}
 
 	approveResp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "POST",
-		Path:    "/hooks/telegram/webhook",
-		Headers: map[string]string{"X-Telegram-Bot-Api-Secret-Token": bot.DeriveWebhookSecret(botToken)},
+		Method: "POST",
+		Path:   "/webhook/" + bot.DeriveWebhookSecret(botToken),
 		BodyB64: b64JSON(bot.TelegramUpdate{
 			UpdateID: 3,
 			CallbackQuery: &bot.TelegramCallbackQuery{
@@ -361,9 +377,8 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 		t.Fatalf("NewWASMPlugin app2: %v", err)
 	}
 	confirmResp := app2.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "POST",
-		Path:    "/hooks/telegram/webhook",
-		Headers: map[string]string{"X-Telegram-Bot-Api-Secret-Token": bot.DeriveWebhookSecret(botToken)},
+		Method: "POST",
+		Path:   "/webhook/" + bot.DeriveWebhookSecret(botToken),
 		BodyB64: b64JSON(bot.TelegramUpdate{
 			UpdateID: 4,
 			CallbackQuery: &bot.TelegramCallbackQuery{
@@ -504,10 +519,10 @@ func TestWASMPlugin_KVPreferencesAndDelivery(t *testing.T) {
 				BodyB64: b64JSON(map[string]any{
 					"links": []map[string]any{
 						{
-							"id":                1,
-							"mailbox_id":        42,
-							"external_subject":  "7001",
-							"is_default":        true,
+							"id":               1,
+							"mailbox_id":       42,
+							"external_subject": "7001",
+							"is_default":       true,
 							"preferences": map[string]any{
 								"mailbox_address": "alice@example.com",
 								"notify_enabled":  true,
@@ -620,7 +635,7 @@ func TestWASMPluginWebhookFailsClosed(t *testing.T) {
 	}
 	resp503 := appFail.HandleHTTP(ctx, bot.PluginHTTPRequest{
 		Method:  "POST",
-		Path:    "/hooks/telegram/webhook",
+		Path:    "/webhook",
 		BodyB64: b64JSON(map[string]any{"update_id": 1}),
 	})
 	if resp503.Status != 503 {
@@ -642,7 +657,7 @@ func TestWASMPluginWebhookFailsClosed(t *testing.T) {
 	}
 	resp401 := appNoSecret.HandleHTTP(ctx, bot.PluginHTTPRequest{
 		Method:  "POST",
-		Path:    "/hooks/telegram/webhook",
+		Path:    "/webhook",
 		BodyB64: b64JSON(map[string]any{"update_id": 1}),
 	})
 	if resp401.Status != 401 {

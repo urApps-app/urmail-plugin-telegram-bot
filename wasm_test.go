@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -121,6 +123,7 @@ func TestManifest(t *testing.T) {
 			CoreSDK       string `json:"core_sdk"`
 			UrmailVersion string `json:"urmail_version"`
 			TestedUpTo    string `json:"tested_up_to"`
+			UIContract    int    `json:"ui_contract"`
 		} `json:"compatibility"`
 		Frontend struct {
 			Entry       string   `json:"entry"`
@@ -139,6 +142,10 @@ func TestManifest(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse manifest.json: %v", err)
 	}
+	var rawTop map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawTop); err != nil {
+		t.Fatalf("parse manifest.json: %v", err)
+	}
 
 	if manifest.SchemaVersion != 4 {
 		t.Errorf("manifest.schema_version = %d, want 4", manifest.SchemaVersion)
@@ -146,8 +153,25 @@ func TestManifest(t *testing.T) {
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
-	if manifest.Version != "3.0.3" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "3.0.3")
+	// The version is owned by manifest.json; web/package.json must follow it.
+	if manifest.Version == "" {
+		t.Errorf("manifest.version is empty")
+	}
+	pkgRaw, err := os.ReadFile(filepath.Join("web", "package.json"))
+	if err != nil {
+		t.Fatalf("read web/package.json: %v", err)
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(pkgRaw, &pkg); err != nil {
+		t.Fatalf("parse web/package.json: %v", err)
+	}
+	if pkg.Version != manifest.Version {
+		t.Errorf("web/package.json version = %q, want manifest version %q", pkg.Version, manifest.Version)
+	}
+	if manifest.Compatibility.UIContract != 1 {
+		t.Errorf("manifest.compatibility.ui_contract = %d, want 1", manifest.Compatibility.UIContract)
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -178,6 +202,80 @@ func TestManifest(t *testing.T) {
 	}
 	if manifest.NavPlacement != "" || len(manifest.UISlots) != 0 || len(manifest.CommandActions) != 0 || len(manifest.HomeWidgets) != 0 {
 		t.Errorf("deprecated v3 fields must be removed in manifest v4")
+	}
+	for _, key := range []string{"hooks", "backend_hooks"} {
+		if _, ok := rawTop[key]; ok {
+			var v []json.RawMessage
+			if json.Unmarshal(rawTop[key], &v) == nil && len(v) == 0 {
+				t.Errorf("manifest must not carry an empty %q array", key)
+			}
+		}
+	}
+}
+
+// Routes are plugin-relative (external URL = /_plugin/<id> + path), public only,
+// and must be exactly the paths the WASM entry serves publicly.
+func TestManifestRoutes(t *testing.T) {
+	raw, err := os.ReadFile("manifest.json")
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+	var manifest struct {
+		Routes []struct {
+			Path                 string   `json:"path"`
+			PathPrefix           string   `json:"path_prefix"`
+			Kind                 string   `json:"kind"`
+			Auth                 string   `json:"auth"`
+			AllowedScriptOrigins []string `json:"allowed_script_origins"`
+		} `json:"routes"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("parse manifest.json: %v", err)
+	}
+	want := map[string]string{"/webhook": "http", "/app": "static", "/app/api": "http"}
+	pathRe := regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
+	got := map[string]string{}
+	for _, r := range manifest.Routes {
+		if r.PathPrefix != "" {
+			t.Errorf("route %q: legacy path_prefix must not be used", r.Path)
+		}
+		if !pathRe.MatchString(r.Path) || strings.Contains(r.Path, "..") || strings.Contains(r.Path, "//") {
+			t.Errorf("route path %q is not a valid plugin-relative path", r.Path)
+		}
+		for _, legacy := range []string{"/tg-app", "/hooks/"} {
+			if strings.HasPrefix(r.Path, legacy) {
+				t.Errorf("route path %q still uses legacy prefix %q", r.Path, legacy)
+			}
+		}
+		if r.Auth != "public" {
+			t.Errorf("route %q auth = %q, want public (plugin_session was removed)", r.Path, r.Auth)
+		}
+		if len(r.AllowedScriptOrigins) > 5 {
+			t.Errorf("route %q declares more than 5 allowed_script_origins", r.Path)
+		}
+		if r.Kind != "static" && len(r.AllowedScriptOrigins) > 0 {
+			t.Errorf("route %q: allowed_script_origins only applies to static routes", r.Path)
+		}
+		for _, o := range r.AllowedScriptOrigins {
+			if !strings.HasPrefix(o, "https://") || strings.ContainsAny(o[len("https://"):], "/*?#") {
+				t.Errorf("route %q: allowed_script_origins entry %q must be a bare https origin", r.Path, o)
+			}
+		}
+		got[r.Path] = r.Kind
+	}
+	for p, kind := range want {
+		if got[p] != kind {
+			t.Errorf("route %q kind = %q, want %q", p, got[p], kind)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("routes = %v, want exactly %v", got, want)
+	}
+	// Mini App needs telegram-web-app.js and nothing else.
+	for _, r := range manifest.Routes {
+		if r.Path == "/app" && !(len(r.AllowedScriptOrigins) == 1 && r.AllowedScriptOrigins[0] == "https://telegram.org") {
+			t.Errorf("/app allowed_script_origins = %v, want [https://telegram.org]", r.AllowedScriptOrigins)
+		}
 	}
 }
 

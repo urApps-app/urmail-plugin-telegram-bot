@@ -1,4 +1,4 @@
-import { ApiRequestError, getCSRFToken } from "@/lib/api/client";
+import { ApiRequestError } from "@/lib/api/client";
 import { getTelegramWebApp } from "./telegram-sdk";
 
 export type TgContentPolicy =
@@ -211,6 +211,15 @@ export interface TgSendAttachment {
 export type TgMailAction =
   "read" | "unread" | "star" | "unstar" | "archive" | "spam" | "delete";
 
+/**
+ * Public URL prefix of the Mini App API. urMail serves every plugin route under
+ * "/_plugin/<plugin_id>" + the manifest route path ("/app/api").
+ */
+export const TG_API_BASE = "/_plugin/telegram-bot/app/api";
+
+/** Query parameter carrying the plugin-signed session token. */
+export const TG_TOKEN_PARAM = "access_token";
+
 let tgToken = "";
 let reauthPromise: Promise<boolean> | null = null;
 
@@ -259,17 +268,17 @@ async function tgFetch<T>(
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  const csrf = getCSRFToken();
-  if (csrf && method !== "GET") {
-    headers["X-CSRF-Token"] = csrf;
-  }
+  // urMail strips Authorization/Cookie from plugin requests, so the (short
+  // lived, HMAC-signed) session token travels in the query string. No core
+  // cookie, CSRF token or storage key is read or sent.
+  let url = path;
   if (options.auth !== false && tgToken) {
-    headers.Authorization = `Bearer ${tgToken}`;
+    url += `${path.includes("?") ? "&" : "?"}${TG_TOKEN_PARAM}=${encodeURIComponent(tgToken)}`;
   }
-  const res = await fetch(path, {
+  const res = await fetch(url, {
     method,
     headers,
-    credentials: "include",
+    credentials: "omit",
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     cache: "no-store",
   });
@@ -297,7 +306,7 @@ async function tgFetch<T>(
 }
 
 export function authenticateMiniApp(initData: string): Promise<TgAuthResponse> {
-  return tgFetch<TgAuthResponse>("/tg-app/api/auth", {
+  return tgFetch<TgAuthResponse>(`${TG_API_BASE}/auth`, {
     method: "POST",
     body: { init_data: initData },
     auth: false,
@@ -305,13 +314,13 @@ export function authenticateMiniApp(initData: string): Promise<TgAuthResponse> {
 }
 
 export function getTgOpsStatus(): Promise<TgOpsStatus> {
-  return tgFetch<TgOpsStatus>("/tg-app/api/ops/status");
+  return tgFetch<TgOpsStatus>(`${TG_API_BASE}/ops/status`);
 }
 
 export function previewMailboxBind(payload: {
   bind_token: string;
 }): Promise<TgBindPreviewResponse> {
-  return tgFetch<TgBindPreviewResponse>("/tg-app/api/bind/preview", {
+  return tgFetch<TgBindPreviewResponse>(`${TG_API_BASE}/bind/preview`, {
     method: "POST",
     body: payload,
   });
@@ -320,7 +329,7 @@ export function previewMailboxBind(payload: {
 export function confirmMailboxBind(payload: {
   bind_token: string;
 }): Promise<{ kind: string; binding?: TgMailboxBinding }> {
-  return tgFetch("/tg-app/api/bind/confirm", {
+  return tgFetch(`${TG_API_BASE}/bind/confirm`, {
     method: "POST",
     body: payload,
   });
@@ -335,7 +344,7 @@ export function updateTgBinding(
     filters?: { senders: string[]; folders: string[] };
   },
 ): Promise<{ binding: TgMailboxBinding }> {
-  return tgFetch(`/tg-app/api/bindings/${mailboxId}`, {
+  return tgFetch(`${TG_API_BASE}/bindings/${mailboxId}`, {
     method: "PATCH",
     body: patch,
   });
@@ -344,7 +353,7 @@ export function updateTgBinding(
 export function deleteTgBinding(
   mailboxId: number,
 ): Promise<{ status: string }> {
-  return tgFetch(`/tg-app/api/bindings/${mailboxId}`, {
+  return tgFetch(`${TG_API_BASE}/bindings/${mailboxId}`, {
     method: "DELETE",
   });
 }
@@ -352,7 +361,7 @@ export function deleteTgBinding(
 export function listTgFolders(
   mailboxId: number,
 ): Promise<{ folders: TgFolder[] }> {
-  return tgFetch(`/tg-app/api/mailboxes/${mailboxId}/folders`);
+  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/folders`);
 }
 
 export function listTgMessages(
@@ -374,7 +383,7 @@ export function listTgMessages(
   if (params.limit) sp.set("limit", String(params.limit));
   if (params.offset) sp.set("offset", String(params.offset));
   return tgFetch(
-    `/tg-app/api/mailboxes/${mailboxId}/messages?${sp.toString()}`,
+    `${TG_API_BASE}/mailboxes/${mailboxId}/messages?${sp.toString()}`,
   );
 }
 
@@ -391,7 +400,7 @@ export function listTgUnifiedMessages(
   if (params.starred_only) sp.set("starred_only", "true");
   if (params.q) sp.set("q", params.q);
   if (params.limit) sp.set("limit", String(params.limit));
-  return tgFetch(`/tg-app/api/messages/unified?${sp.toString()}`);
+  return tgFetch(`${TG_API_BASE}/messages/unified?${sp.toString()}`);
 }
 
 export function readTgMessage(
@@ -411,14 +420,14 @@ export function readTgMessage(
   if (opts.markSeen === false) sp.set("mark_seen", "0");
   if (opts.theme) sp.set("theme", opts.theme);
   return tgFetch(
-    `/tg-app/api/mailboxes/${mailboxId}/messages/${uid}?${sp.toString()}`,
+    `${TG_API_BASE}/mailboxes/${mailboxId}/messages/${uid}?${sp.toString()}`,
   );
 }
 
 export function getTgMailboxPreferences(
   mailboxId: number,
 ): Promise<TgMailboxPreferences> {
-  return tgFetch(`/tg-app/api/mailboxes/${mailboxId}/preferences`);
+  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/preferences`);
 }
 
 export function updateTgMailboxPreferences(
@@ -429,7 +438,7 @@ export function updateTgMailboxPreferences(
     remove_trusted_sender?: string;
   },
 ): Promise<TgMailboxPreferences> {
-  return tgFetch(`/tg-app/api/mailboxes/${mailboxId}/preferences`, {
+  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/preferences`, {
     method: "PATCH",
     body: patch,
   });
@@ -441,7 +450,7 @@ export function moveTgMessage(
   folder: string,
   targetFolder: string,
 ): Promise<{ status: string }> {
-  return tgFetch(`/tg-app/api/mailboxes/${mailboxId}/messages/${uid}/move`, {
+  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/messages/${uid}/move`, {
     method: "POST",
     body: { folder, target_folder: targetFolder },
   });
@@ -453,7 +462,7 @@ export function summarizeTgMessage(
   folder = "INBOX",
 ): Promise<TgSummarizeResponse> {
   return tgFetch(
-    `/tg-app/api/mailboxes/${mailboxId}/messages/${uid}/summarize?folder=${encodeURIComponent(folder)}`,
+    `${TG_API_BASE}/mailboxes/${mailboxId}/messages/${uid}/summarize?folder=${encodeURIComponent(folder)}`,
     { method: "POST", body: {} },
   );
 }
@@ -464,7 +473,7 @@ export function performTgMailAction(
   folder: string,
   action: TgMailAction,
 ): Promise<{ status: string }> {
-  return tgFetch(`/tg-app/api/mailboxes/${mailboxId}/messages/${uid}/action`, {
+  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/messages/${uid}/action`, {
     method: "POST",
     body: { folder, action },
   });
@@ -476,7 +485,7 @@ export function batchTgMailAction(
   uids: number[],
   action: TgMailAction,
 ): Promise<{ status: string; count: number }> {
-  return tgFetch(`/tg-app/api/mailboxes/${mailboxId}/messages/batch-action`, {
+  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/messages/batch-action`, {
     method: "POST",
     body: { folder, uids, action },
   });
@@ -489,7 +498,7 @@ export function createTgAttachmentLink(
   partId: string,
 ): Promise<{ url: string; expires_at: string }> {
   return tgFetch(
-    `/tg-app/api/mailboxes/${mailboxId}/messages/${uid}/attachments/${encodeURIComponent(partId)}/link?folder=${encodeURIComponent(folder)}`,
+    `${TG_API_BASE}/mailboxes/${mailboxId}/messages/${uid}/attachments/${encodeURIComponent(partId)}/link?folder=${encodeURIComponent(folder)}`,
     { method: "POST", body: {} },
   );
 }
@@ -503,7 +512,7 @@ export function listTgContacts(
   if (q.trim()) sp.set("q", q.trim());
   sp.set("limit", String(limit));
   return tgFetch(
-    `/tg-app/api/mailboxes/${mailboxId}/contacts?${sp.toString()}`,
+    `${TG_API_BASE}/mailboxes/${mailboxId}/contacts?${sp.toString()}`,
   );
 }
 
@@ -520,7 +529,7 @@ export function sendTgMail(
     attachments?: TgSendAttachment[];
   },
 ): Promise<{ status: string; message_id?: string }> {
-  return tgFetch(`/tg-app/api/mailboxes/${mailboxId}/send`, {
+  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/send`, {
     method: "POST",
     body: payload,
   });

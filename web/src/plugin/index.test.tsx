@@ -91,4 +91,52 @@ describe("telegram-bot ESM plugin entry", () => {
     expect(removeAllRegions).toHaveBeenCalledTimes(1);
     expect(removeAllHooks).toHaveBeenCalledTimes(1);
   });
+
+  it("never throws into the workspace shell (activate, deactivate, predicates)", () => {
+    const boom = () => {
+      throw new Error("host exploded");
+    };
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ctx = {
+      pluginId: "telegram-bot",
+      namespace: "plugin:telegram-bot",
+      hooks: { removeAll: boom },
+      regions: { register: boom, removeAll: boom },
+      i18n: { textdomain: "plugin:telegram-bot", load: boom, t: boom },
+      api: { request: boom, get: boom, post: boom },
+      router: { navigate: boom, getCurrentPath: boom },
+    } as unknown as UrMailPluginContext;
+
+    let deactivate: () => void = () => {};
+    expect(() => {
+      deactivate = activate(ctx);
+    }).not.toThrow();
+    expect(() => deactivate()).not.toThrow();
+    // A fully broken context object must not escape either.
+    expect(() => activate(null as unknown as UrMailPluginContext)()).not.toThrow();
+    errorSpy.mockRestore();
+  });
+
+  it("guards region predicates", () => {
+    let when: ((c: Record<string, unknown>) => boolean) | undefined;
+    const ctx = {
+      pluginId: "telegram-bot",
+      namespace: "plugin:telegram-bot",
+      hooks: { removeAll: vi.fn() },
+      regions: {
+        register: vi.fn((name: string, item: { when?: typeof when }) => {
+          if (name === "workspace.settings.tabs") when = item.when;
+          return vi.fn();
+        }),
+        removeAll: vi.fn(),
+      },
+      i18n: { textdomain: "plugin:telegram-bot", load: vi.fn().mockResolvedValue({}), t: vi.fn() },
+      api: {},
+      router: {},
+    } as unknown as UrMailPluginContext;
+    activate(ctx);
+    expect(when?.({ pluginId: "telegram-bot" })).toBe(true);
+    expect(when?.({ pluginId: "other" })).toBe(false);
+    expect(when?.(undefined as unknown as Record<string, unknown>)).toBe(true);
+  });
 });

@@ -9,26 +9,26 @@
   <style>
     :root {
       color-scheme: light dark;
-      --ok-bg: #dcfce7;
-      --ok-fg: #166534;
+      --tg-ok-bg: #dcfce7;
+      --tg-ok-fg: #166534;
     }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]):not(.light) {
-        --ok-bg: #14532d;
-        --ok-fg: #bbf7d0;
+        --tg-ok-bg: #14532d;
+        --tg-ok-fg: #bbf7d0;
       }
     }
     :root[data-theme="dark"],
     :root.dark {
-      --ok-bg: #14532d;
-      --ok-fg: #bbf7d0;
+      --tg-ok-bg: #14532d;
+      --tg-ok-fg: #bbf7d0;
     }
     body {
       padding: 16px;
     }
     .card {
       margin-bottom: 12px;
-      border-radius: var(--um-radius-md, var(--radius, 0.5rem));
+      border-radius: var(--um-radius-md);
     }
     .header {
       display: flex;
@@ -38,28 +38,28 @@
       margin-bottom: 10px;
     }
     h2 { margin: 0; font-size: 15px; font-weight: 600; }
-    .badge.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
-    .muted { font-size: 12px; color: var(--muted); }
+    .badge.ok { background: var(--tg-ok-bg); color: var(--tg-ok-fg); border-color: transparent; }
+    .muted { font-size: 12px; color: var(--um-muted-fg); }
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    button.danger { color: var(--danger); background: var(--bg); border-color: var(--border); }
+    button.danger { color: var(--um-danger); background: var(--um-bg); border-color: var(--um-border); }
     .link-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
       padding: 10px;
-      border: 1px solid var(--border);
-      border-radius: var(--um-radius-sm, var(--radius, 0.375rem));
-      background: var(--bg);
-      color: var(--ink);
+      border: 1px solid var(--um-border);
+      border-radius: var(--um-radius-sm);
+      background: var(--um-bg);
+      color: var(--um-fg);
       margin-bottom: 8px;
     }
     .code-box {
       margin-top: 10px;
       padding: 10px;
-      border: 1px dashed var(--border);
-      border-radius: var(--um-radius-sm, var(--radius, 0.375rem));
-      background: var(--bg);
-      color: var(--ink);
+      border: 1px dashed var(--um-border);
+      border-radius: var(--um-radius-sm);
+      background: var(--um-bg);
+      color: var(--um-fg);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
       word-break: break-all;
@@ -70,13 +70,13 @@
       align-items: center;
       gap: 8px;
       font-size: 13px;
-      color: var(--ink);
+      color: var(--um-fg);
       margin: 8px 0;
       cursor: pointer;
     }
     label.check input { width: auto; margin: 0; }
-    .status { font-size: 12px; color: var(--muted); margin-top: 8px; }
-    .status.error { color: var(--danger); }
+    .status { font-size: 12px; color: var(--um-muted-fg); margin-top: 8px; }
+    .status.error { color: var(--um-danger); }
   </style>
 </head>
 <body>

@@ -44,8 +44,7 @@ export function TgApp() {
               <Suspense fallback={<RouteFallback />}>
                 <Routes>
                   <Route path="/" element={<TgAppPage />} />
-                  <Route path="/tg" element={<TgAppPage />} />
-                  <Route path="/tg-app" element={<TgAppPage />} />
+                  <Route path="/app" element={<TgAppPage />} />
                   <Route path="*" element={<TgAppPage />} />
                 </Routes>
               </Suspense>
