@@ -1043,7 +1043,7 @@ func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage
 }
 
 func (b *HostAPIBackend) SummarizeMail(ctx context.Context, ref MailRef) (SummarizeResult, error) {
-	return b.SummarizeMessage(ctx, ref.MailboxID, ref.UID, ref.Folder, "", 0)
+	return b.summarizeMessage(ctx, ref.MailboxID, ref.UID, ref.UIDValidity, ref.Folder, "", 0)
 }
 
 func (b *HostAPIBackend) SendMail(ctx context.Context, req SendMailRequest) (SendMailResult, error) {
@@ -1212,7 +1212,14 @@ func (b *HostAPIBackend) MoveMessageWithFolder(ctx context.Context, mailboxID, u
 }
 
 func (b *HostAPIBackend) SummarizeMessage(ctx context.Context, mailboxID, uid int64, folder, language string, maxWords int) (SummarizeResult, error) {
+	return b.summarizeMessage(ctx, mailboxID, uid, 0, folder, language, maxWords)
+}
+
+func (b *HostAPIBackend) summarizeMessage(ctx context.Context, mailboxID, uid, uidValidity int64, folder, language string, maxWords int) (SummarizeResult, error) {
 	req := map[string]any{}
+	if uidValidity > 0 {
+		req["uid_validity"] = uidValidity
+	}
 	if strings.TrimSpace(folder) != "" {
 		req["folder"] = strings.TrimSpace(folder)
 	}

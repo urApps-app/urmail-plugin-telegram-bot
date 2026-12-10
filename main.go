@@ -183,6 +183,29 @@ func onEvent() (rc int32) {
 	return plugingo.OutputJSON(plugingo.EventResponse{OK: true})
 }
 
+//go:wasmexport on_notify
+func onNotify() int32 {
+	var req struct {
+		Contract  string                   `json:"contract"`
+		ID        string                   `json:"id"`
+		Operation string                   `json:"operation"`
+		RequestID string                   `json:"request_id"`
+		MailboxID int64                    `json:"mailbox_id"`
+		Payload   bot.NotificationDelivery `json:"payload"`
+	}
+	if plugingo.InputJSON(&req) != nil || req.Contract != "notification.channel@1" || req.ID != "telegram" || req.Operation != "deliver" {
+		return plugingo.OutputJSON(plugingo.StatusResponse{Error: "INVALID_NOTIFICATION_REQUEST"})
+	}
+	app, err := getPlugin()
+	if err != nil {
+		return plugingo.OutputJSON(plugingo.StatusResponse{Error: "NOTIFICATION_UNAVAILABLE"})
+	}
+	if err := app.DeliverNotification(context.Background(), req.MailboxID, req.RequestID, req.Payload); err != nil {
+		return plugingo.OutputJSON(plugingo.StatusResponse{Error: "NOTIFICATION_DELIVERY_FAILED"})
+	}
+	return plugingo.OutputJSON(plugingo.StatusResponse{OK: true})
+}
+
 //go:wasmexport on_tick
 func onTick() (rc int32) {
 	defer func() {

@@ -4,24 +4,12 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
 
 export default defineConfig({
-  // Public URL of the static route: /_plugin/<plugin_id> + manifest routes[].path.
+  // Asset root of the public sandbox route.
   base: "/_plugin/telegram-bot/app/",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
-      ...(process.env.VITEST
-        ? {
-            "@urmail/i18n": path.resolve(
-              import.meta.dirname,
-              "./src/plugin/__mocks__/urmail-i18n.ts",
-            ),
-            "@urmail/ui": path.resolve(
-              import.meta.dirname,
-              "./src/plugin/__mocks__/urmail-ui.ts",
-            ),
-          }
-        : {}),
     },
   },
   server: {

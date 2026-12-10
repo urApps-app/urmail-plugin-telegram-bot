@@ -1,5 +1,6 @@
 import { ApiRequestError } from "@/lib/api/client";
 import { getTelegramWebApp } from "./telegram-sdk";
+import { fetchMiniApp } from "./public-app-bridge";
 
 export type TgContentPolicy =
   "notify_only" | "summary" | "full_body" | "allow_send";
@@ -275,7 +276,7 @@ async function tgFetch<T>(
   if (options.auth !== false && tgToken) {
     url += `${path.includes("?") ? "&" : "?"}${TG_TOKEN_PARAM}=${encodeURIComponent(tgToken)}`;
   }
-  const res = await fetch(url, {
+  const res = await fetchMiniApp(url, {
     method,
     headers,
     credentials: "omit",

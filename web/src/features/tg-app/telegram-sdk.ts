@@ -1,3 +1,5 @@
+import { isSandboxedMiniApp } from "./public-app-bridge";
+
 export interface TelegramThemeParams {
   bg_color?: string;
   text_color?: string;
@@ -99,6 +101,39 @@ declare global {
 const SCRIPT_SRC = "https://telegram.org/js/telegram-web-app.js";
 
 export function getTelegramWebApp(): TelegramWebApp | null {
+  if (isSandboxedMiniApp()) {
+    // The enclosing core page carries Telegram's launch fragment into the frame.
+    // Native dialogs and toolbar callbacks target the top WebView, so this
+    // isolated page uses its own buttons and browser dialogs.
+    const launch = new URLSearchParams(window.location.hash.slice(1));
+    const initData = launch.get("tgWebAppData");
+    if (!initData) return null;
+    let themeParams: TelegramThemeParams = {};
+    try {
+      const raw = JSON.parse(launch.get("tgWebAppThemeParams") ?? "{}");
+      if (raw && typeof raw === "object") {
+        themeParams = Object.fromEntries(Object.entries(raw).filter(([name, value]) =>
+          /^[a-z_]+_color$/.test(name) && typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value),
+        ));
+      }
+    } catch {
+      // The page still uses its default palette.
+    }
+    const red = themeParams.bg_color?.slice(1, 3);
+    const green = themeParams.bg_color?.slice(3, 5);
+    const blue = themeParams.bg_color?.slice(5, 7);
+    const light = !red || !green || !blue ||
+      parseInt(red, 16) * 0.299 + parseInt(green, 16) * 0.587 + parseInt(blue, 16) * 0.114 >= 128;
+    return {
+      initData,
+      platform: launch.get("tgWebAppPlatform") ?? undefined,
+      version: launch.get("tgWebAppVersion") ?? undefined,
+      themeParams,
+      colorScheme: light ? "light" : "dark",
+      ready: () => {},
+      expand: () => {},
+    };
+  }
   return window.Telegram?.WebApp ?? null;
 }
 
@@ -248,6 +283,10 @@ export async function loadTelegramSDK(
   timeoutMs = 2500,
 ): Promise<TelegramWebApp | null> {
   const existing = getTelegramWebApp();
+  if (isSandboxedMiniApp()) {
+    applyTelegramTheme(existing);
+    return existing;
+  }
   if (existing) {
     existing.ready();
     existing.expand();
@@ -352,7 +391,7 @@ export function openTelegramDownload(
   const a = document.createElement("a");
   a.href = absUrl;
   a.download = filename || "attachment";
-  a.target = "_blank";
+  if (!isSandboxedMiniApp()) a.target = "_blank";
   a.rel = "noopener noreferrer";
   document.body.appendChild(a);
   a.click();

@@ -35,7 +35,7 @@ func TestWasmBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse wasm exports: %v", err)
 	}
-	for _, sym := range []string{"handle_http", "on_event", "on_tick", "on_action", "on_config_changed", "on_activate", "on_deactivate", "on_uninstall"} {
+	for _, sym := range []string{"handle_http", "on_event", "on_notify", "on_tick", "on_action", "on_config_changed", "on_activate", "on_deactivate", "on_uninstall"} {
 		if !exports[sym] {
 			t.Errorf("compiled wasm missing required export %q", sym)
 		}
@@ -125,11 +125,6 @@ func TestManifest(t *testing.T) {
 			TestedUpTo    string `json:"tested_up_to"`
 			UIContract    int    `json:"ui_contract"`
 		} `json:"compatibility"`
-		Frontend struct {
-			Entry       string   `json:"entry"`
-			Stylesheets []string `json:"stylesheets"`
-			RenderMode  string   `json:"render_mode"`
-		} `json:"frontend"`
 		I18n struct {
 			Textdomain string `json:"textdomain"`
 			LocalesDir string `json:"locales_dir"`
@@ -147,8 +142,8 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("parse manifest.json: %v", err)
 	}
 
-	if manifest.SchemaVersion != 4 {
-		t.Errorf("manifest.schema_version = %d, want 4", manifest.SchemaVersion)
+	if manifest.SchemaVersion != 5 {
+		t.Errorf("manifest.schema_version = %d, want 5", manifest.SchemaVersion)
 	}
 	if manifest.ID != "telegram-bot" {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
@@ -170,8 +165,8 @@ func TestManifest(t *testing.T) {
 	if pkg.Version != manifest.Version {
 		t.Errorf("web/package.json version = %q, want manifest version %q", pkg.Version, manifest.Version)
 	}
-	if manifest.Compatibility.UIContract != 1 {
-		t.Errorf("manifest.compatibility.ui_contract = %d, want 1", manifest.Compatibility.UIContract)
+	if manifest.Compatibility.UIContract != 2 {
+		t.Errorf("manifest.compatibility.ui_contract = %d, want 2", manifest.Compatibility.UIContract)
 	}
 	if manifest.Kind != "plugin" {
 		t.Errorf("manifest.kind = %q, want %q", manifest.Kind, "plugin")
@@ -185,25 +180,19 @@ func TestManifest(t *testing.T) {
 	if manifest.I18n.LocalesDir != "i18n" {
 		t.Errorf("manifest.i18n.locales_dir = %q, want %q", manifest.I18n.LocalesDir, "i18n")
 	}
-	if manifest.Compatibility.CoreSDK != "^2.0.0" {
-		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^2.0.0")
+	if manifest.Compatibility.CoreSDK != "^3.0.0" {
+		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "1.2.0" {
-		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "1.2.0")
+	if manifest.Compatibility.TestedUpTo != "2.0.0" {
+		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.0")
 	}
-	if manifest.Frontend.Entry != "dist/index.mjs" {
-		t.Errorf("manifest.frontend.entry = %q, want %q", manifest.Frontend.Entry, "dist/index.mjs")
-	}
-	if manifest.Frontend.RenderMode != "esm" {
-		t.Errorf("manifest.frontend.render_mode = %q, want %q", manifest.Frontend.RenderMode, "esm")
-	}
-	if len(manifest.Provides) != 0 {
-		t.Errorf("manifest.provides = %v, want empty", manifest.Provides)
+	if len(manifest.Provides) != 1 || manifest.Provides[0] != "approval.channel@1" {
+		t.Errorf("manifest.provides = %v, want the approval channel", manifest.Provides)
 	}
 	if manifest.NavPlacement != "" || len(manifest.UISlots) != 0 || len(manifest.CommandActions) != 0 || len(manifest.HomeWidgets) != 0 {
-		t.Errorf("deprecated v3 fields must be removed in manifest v4")
+		t.Errorf("deprecated v3 fields must be removed in manifest v5")
 	}
-	for _, key := range []string{"hooks", "backend_hooks"} {
+	for _, key := range []string{"hooks", "backend_hooks", "frontend", "events"} {
 		if _, ok := rawTop[key]; ok {
 			var v []json.RawMessage
 			if json.Unmarshal(rawTop[key], &v) == nil && len(v) == 0 {
@@ -232,7 +221,7 @@ func TestManifestRoutes(t *testing.T) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse manifest.json: %v", err)
 	}
-	want := map[string]string{"/webhook": "http", "/app": "static", "/app/api": "http"}
+	want := map[string]string{"/webhook": "http", "/app": "sandbox", "/app/api": "http"}
 	pathRe := regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
 	got := map[string]string{}
 	for _, r := range manifest.Routes {
@@ -253,8 +242,8 @@ func TestManifestRoutes(t *testing.T) {
 		if len(r.AllowedScriptOrigins) > 5 {
 			t.Errorf("route %q declares more than 5 allowed_script_origins", r.Path)
 		}
-		if r.Kind != "static" && len(r.AllowedScriptOrigins) > 0 {
-			t.Errorf("route %q: allowed_script_origins only applies to static routes", r.Path)
+		if r.Kind != "sandbox" && len(r.AllowedScriptOrigins) > 0 {
+			t.Errorf("route %q: allowed_script_origins only applies to sandbox routes", r.Path)
 		}
 		for _, o := range r.AllowedScriptOrigins {
 			if !strings.HasPrefix(o, "https://") || strings.ContainsAny(o[len("https://"):], "/*?#") {
@@ -271,10 +260,10 @@ func TestManifestRoutes(t *testing.T) {
 	if len(got) != len(want) {
 		t.Errorf("routes = %v, want exactly %v", got, want)
 	}
-	// Mini App needs telegram-web-app.js and nothing else.
+	// The isolated Mini App has no external script dependency.
 	for _, r := range manifest.Routes {
-		if r.Path == "/app" && !(len(r.AllowedScriptOrigins) == 1 && r.AllowedScriptOrigins[0] == "https://telegram.org") {
-			t.Errorf("/app allowed_script_origins = %v, want [https://telegram.org]", r.AllowedScriptOrigins)
+		if r.Path == "/app" && len(r.AllowedScriptOrigins) != 0 {
+			t.Errorf("/app allowed_script_origins = %v, want empty", r.AllowedScriptOrigins)
 		}
 	}
 }

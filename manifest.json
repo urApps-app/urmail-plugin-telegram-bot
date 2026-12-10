@@ -1,9 +1,9 @@
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "i18n": {
@@ -12,17 +12,12 @@
   },
   "license": "AGPL-3.0",
   "compatibility": {
-    "host_abi": "^2.0.0",
+    "host_abi": "^3.0.0",
     "host_api": "^1.0.0",
-    "core_sdk": "^2.0.0",
-    "urmail_version": ">=1.0.0 <2.0.0",
-    "tested_up_to": "1.2.0",
-    "ui_contract": 1
-  },
-  "frontend": {
-    "entry": "dist/index.mjs",
-    "stylesheets": [],
-    "render_mode": "esm"
+    "core_sdk": "^3.0.0",
+    "urmail_version": ">=2.0.0 <3.0.0",
+    "tested_up_to": "2.0.0",
+    "ui_contract": 2
   },
   "host_capabilities": [
     "core:api@1",
@@ -38,21 +33,30 @@
   "scopes": [
     "ops:read"
   ],
+  "provides": ["approval.channel@1"],
   "account_linking": true,
   "delegated_scopes": [
     "mail:read",
     "mail:send",
     "auth:challenge:respond"
   ],
-  "events": [
-    "message.received.v1",
-    "auth.login_failed_anomaly.v1",
-    "auth.login_challenge.v1",
-    "domain.dns_error.v1",
-    "quota.warning.v1",
-    "bounce_rate.high.v1",
-    "backup.failed.v1"
-  ],
+  "providers": {
+    "notification_channels": [
+      {
+        "id": "telegram",
+        "label_key": "plugin.telegram-bot.user_section.notifications",
+        "binding_schema": { "type": "object" }
+      }
+    ],
+    "event_subscriptions": [
+      { "event": "auth.login_failed_anomaly.v1" },
+      { "event": "auth.login_challenge.v1" },
+      { "event": "domain.dns_error.v1" },
+      { "event": "quota.warning.v1" },
+      { "event": "bounce_rate.high.v1" },
+      { "event": "backup.failed.v1" }
+    ]
+  },
   "routes": [
     {
       "path": "/webhook",
@@ -61,9 +65,9 @@
     },
     {
       "path": "/app",
-      "kind": "static",
-      "auth": "public",
-      "allowed_script_origins": ["https://telegram.org"]
+      "kind": "sandbox",
+      "bridge_path": "/app/api",
+      "auth": "public"
     },
     {
       "path": "/app/api",

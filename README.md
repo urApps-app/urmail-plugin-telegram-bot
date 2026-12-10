@@ -2,6 +2,8 @@
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
+Version 4.0.0 requires urMail 2.0, Host ABI 3, and UI contract 2.
+
 ## Features
 
 - Real-time new email notifications and on-demand AI summaries
@@ -38,11 +40,11 @@ urMail serves every plugin route under a per-plugin namespace: the external URL 
 | Manifest route | External URL | Purpose |
 | --- | --- | --- |
 | `/webhook` (http) | `https://<domain>/_plugin/telegram-bot/webhook/<secret>` | Telegram webhook |
-| `/app` (static) | `https://<domain>/_plugin/telegram-bot/app` | Mini App page |
+| `/app` (sandbox) | `https://<domain>/_plugin/telegram-bot/app` | Core page hosting the isolated Mini App |
 | `/app/api` (http) | `https://<domain>/_plugin/telegram-bot/app/api/...` | Mini App API |
 
-The `/app` route declares `allowed_script_origins: ["https://telegram.org"]` (for
-`telegram-web-app.js`), nothing else.
+The core preserves the launch fragment when it opens the Mini App in an opaque-origin iframe.
+The frame uses its own controls and an application-scoped API bridge.
 
 ### Authentication model
 
@@ -78,6 +80,12 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
    `/hooks/telegram/webhook`.
 
 ## Changelog
+
+### 4.0.0
+
+- Migrated to Plugin Manifest v5 and the platform notification channel.
+- The existing Mini App URL now opens the sandboxed page. Existing webhook and account links use the same addresses.
+- New-mail notifications follow each member's channel preference. Automatic summaries use the core summary service and remain off until enabled.
 
 ### 3.1.0
 
