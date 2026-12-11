@@ -36,6 +36,7 @@ pack: check-version build
 	cp -R web/dist/. dist/.stage/static/
 	@if [ -d ui ]; then cp -R ui dist/.stage/; fi
 	@if [ -d i18n ]; then cp -R i18n dist/.stage/; fi
+	@if [ -d assets ]; then cp -R assets dist/.stage/; fi
 	$(URMAILCTL) plugin pack --dir dist/.stage --out dist/telegram-bot.urplug --key $(SIGNING_KEY)
 	@rm -rf dist/.stage
 

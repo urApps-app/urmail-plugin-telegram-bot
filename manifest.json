@@ -3,7 +3,8 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "4.0.2",
+  "version": "4.0.3",
+  "icon": "assets/icon.svg",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
   "i18n": {
@@ -16,7 +17,7 @@
     "host_api": "^1.0.0",
     "core_sdk": "^3.0.0",
     "urmail_version": ">=2.0.0 <3.0.0",
-    "tested_up_to": "2.0.2",
+    "tested_up_to": "2.4.0",
     "ui_contract": 2
   },
   "host_capabilities": [

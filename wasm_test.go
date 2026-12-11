@@ -114,6 +114,7 @@ func TestManifest(t *testing.T) {
 		SchemaVersion int      `json:"schema_version"`
 		ID            string   `json:"id"`
 		Version       string   `json:"version"`
+		Icon          string   `json:"icon"`
 		Kind          string   `json:"kind"`
 		Publisher     string   `json:"publisher"`
 		Provides      []string `json:"provides"`
@@ -183,8 +184,14 @@ func TestManifest(t *testing.T) {
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.0.2" {
-		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.2")
+	if manifest.Compatibility.TestedUpTo != "2.4.0" {
+		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.4.0")
+	}
+	if manifest.Icon != "assets/icon.svg" {
+		t.Errorf("manifest.icon = %q, want %q", manifest.Icon, "assets/icon.svg")
+	}
+	if iconRaw, err := os.ReadFile(manifest.Icon); err != nil || !strings.Contains(string(iconRaw), "<svg") {
+		t.Errorf("manifest.icon %q must exist and contain an SVG element (err=%v)", manifest.Icon, err)
 	}
 	if len(manifest.Provides) != 1 || manifest.Provides[0] != "approval.channel@1" {
 		t.Errorf("manifest.provides = %v, want the approval channel", manifest.Provides)
