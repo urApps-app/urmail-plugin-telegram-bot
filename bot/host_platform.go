@@ -1256,7 +1256,13 @@ type TelegramMailboxPrefs struct {
 	NotifyNewMail     bool `json:"notify_new_mail"`
 	IncludeAISummary  bool `json:"include_ai_summary"`
 	NotifyLoginAlerts bool `json:"notify_login_alerts"`
-	Saved             bool `json:"-"`
+	// Forwarding of workspace notifications. The core hands every workspace
+	// notification to the bound channel; these switches decide what is sent.
+	NotifyCalendarInvitation bool `json:"notify_calendar_invitation"`
+	NotifyTaskAssigned       bool `json:"notify_task_assigned"`
+	NotifyTaskDue            bool `json:"notify_task_due"`
+	NotifyNoteComment        bool `json:"notify_note_comment"`
+	Saved                    bool `json:"-"`
 }
 
 func defaultTelegramMailboxPrefs() TelegramMailboxPrefs {
@@ -1303,6 +1309,16 @@ func (b *HostAPIBackend) UpdateTelegramMailboxPrefs(ctx context.Context, mailbox
 	}
 	if v, ok := patch["notify_login_alerts"].(bool); ok {
 		prefs.NotifyLoginAlerts = v
+	}
+	for key, field := range map[string]*bool{
+		"notify_calendar_invitation": &prefs.NotifyCalendarInvitation,
+		"notify_task_assigned":       &prefs.NotifyTaskAssigned,
+		"notify_task_due":            &prefs.NotifyTaskDue,
+		"notify_note_comment":        &prefs.NotifyNoteComment,
+	} {
+		if v, ok := patch[key].(bool); ok {
+			*field = v
+		}
 	}
 	raw, err := json.Marshal(prefs)
 	if err != nil {

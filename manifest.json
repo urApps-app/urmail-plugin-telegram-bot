@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "4.0.4",
+  "version": "4.1.0",
   "icon": "assets/icon.svg",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
@@ -103,7 +103,7 @@
         "id": "notification_preferences",
         "title": "Notification Preferences",
         "title_key": "plugin.telegram-bot.user_section.notifications",
-        "fields": ["notify_new_mail", "include_ai_summary", "notify_login_alerts"],
+        "fields": ["notify_new_mail", "include_ai_summary", "notify_login_alerts", "notify_calendar_invitation", "notify_task_assigned", "notify_task_due", "notify_note_comment"],
         "x-actions": [
           {
             "id": "generate_link_code",
@@ -134,6 +134,30 @@
         "title": "Receive 2FA approvals and login alerts",
         "title_key": "plugin.telegram.ui.pref_login_alerts",
         "default": true
+      },
+      "notify_calendar_invitation": {
+        "type": "boolean",
+        "title": "Forward calendar invitations",
+        "title_key": "plugin.telegram.ui.pref_calendar_invitation",
+        "default": false
+      },
+      "notify_task_assigned": {
+        "type": "boolean",
+        "title": "Forward task assignments",
+        "title_key": "plugin.telegram.ui.pref_task_assigned",
+        "default": false
+      },
+      "notify_task_due": {
+        "type": "boolean",
+        "title": "Forward task due reminders",
+        "title_key": "plugin.telegram.ui.pref_task_due",
+        "default": false
+      },
+      "notify_note_comment": {
+        "type": "boolean",
+        "title": "Forward new note comments",
+        "title_key": "plugin.telegram.ui.pref_note_comment",
+        "default": false
       }
     }
   },

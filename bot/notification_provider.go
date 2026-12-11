@@ -68,6 +68,9 @@ func (p *WASMPlugin) DeliverNotification(ctx context.Context, mailboxID int64, r
 			return err
 		}
 	} else {
+		if !p.forwardsWorkspaceNotification(ctx, mailboxID, delivery.Notification.TypeID) {
+			return nil
+		}
 		text := workspaceNotificationText(delivery.Notification.TypeID, binding.Locale)
 		if err := p.tg.SendMessage(ctx, token, SendMessageRequest{ChatID: chatID, Text: text, DisableLink: true}); err != nil {
 			return err
@@ -104,5 +107,30 @@ func workspaceNotificationText(typeID, locale string) string {
 			return "urMail 有新通知"
 		}
 		return "New notification in urMail"
+	}
+}
+
+// forwardsWorkspaceNotification applies the plugin's own per-mailbox switches.
+// The core delivers every workspace notification to the bound channel and
+// leaves the decision to the plugin. Mail is filtered separately in
+// handleMessageReceived. Security alerts are not forwarded here: the plugin
+// already sends them from its own login-anomaly event subscription, gated by
+// notify_login_alerts, and forwarding them again would duplicate the message.
+func (p *WASMPlugin) forwardsWorkspaceNotification(ctx context.Context, mailboxID int64, typeID string) bool {
+	prefs, err := p.backend.GetTelegramMailboxPrefs(ctx, mailboxID)
+	if err != nil {
+		return false
+	}
+	switch typeID {
+	case "calendar.invitation":
+		return prefs.NotifyCalendarInvitation
+	case "task.assigned":
+		return prefs.NotifyTaskAssigned
+	case "task.due":
+		return prefs.NotifyTaskDue
+	case "note.comment":
+		return prefs.NotifyNoteComment
+	default:
+		return false
 	}
 }

@@ -111,6 +111,22 @@
       <input id="pref-login-alerts" type="checkbox" checked />
       <span data-i18n="plugin.telegram.ui.pref_login_alerts">Receive 2FA approvals and login alerts</span>
     </label>
+    <label class="check">
+      <input id="pref-calendar-invitation" type="checkbox" />
+      <span data-i18n="plugin.telegram.ui.pref_calendar_invitation">Forward calendar invitations</span>
+    </label>
+    <label class="check">
+      <input id="pref-task-assigned" type="checkbox" />
+      <span data-i18n="plugin.telegram.ui.pref_task_assigned">Forward task assignments</span>
+    </label>
+    <label class="check">
+      <input id="pref-task-due" type="checkbox" />
+      <span data-i18n="plugin.telegram.ui.pref_task_due">Forward task due reminders</span>
+    </label>
+    <label class="check">
+      <input id="pref-note-comment" type="checkbox" />
+      <span data-i18n="plugin.telegram.ui.pref_note_comment">Forward new note comments</span>
+    </label>
     <div class="row" style="margin-top:10px;">
       <button id="btn-save-prefs" class="primary" type="button" data-i18n="plugin.telegram.ui.save_preferences">Save Preferences</button>
     </div>
@@ -263,6 +279,18 @@
           if (typeof prefs.notify_login_alerts === "boolean") {
             document.getElementById("pref-login-alerts").checked = prefs.notify_login_alerts;
           }
+          if (typeof prefs.notify_calendar_invitation === "boolean") {
+            document.getElementById("pref-calendar-invitation").checked = prefs.notify_calendar_invitation;
+          }
+          if (typeof prefs.notify_task_assigned === "boolean") {
+            document.getElementById("pref-task-assigned").checked = prefs.notify_task_assigned;
+          }
+          if (typeof prefs.notify_task_due === "boolean") {
+            document.getElementById("pref-task-due").checked = prefs.notify_task_due;
+          }
+          if (typeof prefs.notify_note_comment === "boolean") {
+            document.getElementById("pref-note-comment").checked = prefs.notify_note_comment;
+          }
         } catch (err) {
           setStatus("link-status", err.message, true);
         }
@@ -299,7 +327,11 @@
           await bridge.rpc("PATCH", "/preferences", {
             notify_new_mail: document.getElementById("pref-new-mail").checked,
             include_ai_summary: document.getElementById("pref-ai-summary").checked,
-            notify_login_alerts: document.getElementById("pref-login-alerts").checked
+            notify_login_alerts: document.getElementById("pref-login-alerts").checked,
+            notify_calendar_invitation: document.getElementById("pref-calendar-invitation").checked,
+            notify_task_assigned: document.getElementById("pref-task-assigned").checked,
+            notify_task_due: document.getElementById("pref-task-due").checked,
+            notify_note_comment: document.getElementById("pref-note-comment").checked
           });
           setStatus("prefs-status", t("plugin.telegram.ui.preferences_saved_status", "Preferences saved."), false);
           bridge.notify("success", "plugin.telegram.preferences_saved").catch(() => {});
