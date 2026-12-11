@@ -183,8 +183,8 @@ func TestManifest(t *testing.T) {
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.0.0" {
-		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.0")
+	if manifest.Compatibility.TestedUpTo != "2.0.1" {
+		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.0.1")
 	}
 	if len(manifest.Provides) != 1 || manifest.Provides[0] != "approval.channel@1" {
 		t.Errorf("manifest.provides = %v, want the approval channel", manifest.Provides)
