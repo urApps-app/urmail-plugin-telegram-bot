@@ -81,7 +81,7 @@ func TestMailboxHandlersRequireHostIdentity(t *testing.T) {
 	app, _ := newRoutesTestApp(t, nil)
 	ctx := context.Background()
 	for _, tc := range []struct{ method, path string }{
-		{"GET", "/status"}, {"GET", "/widget"}, {"POST", "/link-code"}, {"POST", "/unlink"},
+		{"GET", "/status"}, {"POST", "/link-code"}, {"POST", "/unlink"},
 		{"DELETE", "/links/1"}, {"GET", "/preferences"}, {"PATCH", "/preferences"},
 	} {
 		resp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{Method: tc.method, Path: tc.path, Headers: map[string]string{

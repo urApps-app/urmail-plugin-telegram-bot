@@ -666,9 +666,8 @@ func (b *HostAPIBackend) LoadCachedConfig(ctx context.Context) (PluginConfigData
 	return cfg, nil
 }
 
-// DefaultWebhookURL derives "<site base_url>/_plugin/telegram-bot/webhook/<secret>"
-// from the platform site URL; it returns "" when no https base URL is known.
-func (b *HostAPIBackend) DefaultWebhookURL(ctx context.Context, secret string) string {
+// GetSiteBaseURL fetches the platform site base URL (without trailing slash) from /api/plugin/v1/self/site.
+func (b *HostAPIBackend) GetSiteBaseURL(ctx context.Context) string {
 	var site struct {
 		BaseURL string `json:"base_url"`
 	}
@@ -676,6 +675,16 @@ func (b *HostAPIBackend) DefaultWebhookURL(ctx context.Context, secret string) s
 		return ""
 	}
 	base := strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
+	if !strings.HasPrefix(base, "https://") && !strings.HasPrefix(base, "http://") {
+		return ""
+	}
+	return base
+}
+
+// DefaultWebhookURL derives "<site base_url>/_plugin/telegram-bot/webhook/<secret>"
+// from the platform site URL; it returns "" when no https base URL is known.
+func (b *HostAPIBackend) DefaultWebhookURL(ctx context.Context, secret string) string {
+	base := b.GetSiteBaseURL(ctx)
 	if !strings.HasPrefix(base, "https://") {
 		return ""
 	}
@@ -735,6 +744,9 @@ func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ 
 		mb := linkToMailboxBinding(link)
 		bindings = append(bindings, mb)
 		panelBindings = append(panelBindings, PanelBinding{
+			MailboxID:           mb.MailboxID,
+			Email:               mb.MailboxAddress,
+			DelegatedScopes:     append([]string(nil), mb.DelegatedScopes...),
 			TelegramChatID:      mb.TelegramChatID,
 			TelegramUserID:      mb.TelegramUserID,
 			TelegramUsername:    mb.TelegramUsername,
@@ -1078,6 +1090,20 @@ func (b *HostAPIBackend) DeletePendingState(ctx context.Context, key string) err
 	return b.platform.KVDelete(ctx, "pending:"+key)
 }
 
+// GetFolderCode reads a persisted long-folder mapping from Host KV.
+func (b *HostAPIBackend) GetFolderCode(ctx context.Context, code string) (string, bool, error) {
+	raw, ok, err := b.platform.KVGet(ctx, "folder:"+code)
+	if err != nil || !ok || len(raw) == 0 {
+		return "", false, err
+	}
+	return string(raw), true, nil
+}
+
+// PutFolderCode persists a long-folder code mapping in Host KV across WASM instances.
+func (b *HostAPIBackend) PutFolderCode(ctx context.Context, code, folder string) error {
+	return b.platform.KVPut(ctx, "folder:"+code, []byte(folder), 30*24*3600)
+}
+
 func (b *HostAPIBackend) MailAction(ctx context.Context, action string, ref MailRef) error {
 	return b.ApplyMessageActionsWithFolder(ctx, ref.MailboxID, ref.Folder, []int64{ref.UID}, []string{action})
 }
@@ -1262,6 +1288,7 @@ type TelegramMailboxPrefs struct {
 	NotifyTaskAssigned       bool `json:"notify_task_assigned"`
 	NotifyTaskDue            bool `json:"notify_task_due"`
 	NotifyNoteComment        bool `json:"notify_note_comment"`
+	NotifySyncAlerts         bool `json:"notify_sync_alerts"`
 	Saved                    bool `json:"-"`
 }
 
@@ -1315,6 +1342,7 @@ func (b *HostAPIBackend) UpdateTelegramMailboxPrefs(ctx context.Context, mailbox
 		"notify_task_assigned":       &prefs.NotifyTaskAssigned,
 		"notify_task_due":            &prefs.NotifyTaskDue,
 		"notify_note_comment":        &prefs.NotifyNoteComment,
+		"notify_sync_alerts":         &prefs.NotifySyncAlerts,
 	} {
 		if v, ok := patch[key].(bool); ok {
 			*field = v
@@ -1403,15 +1431,16 @@ func linkToMailboxBinding(link HostAccountLink) MailboxBinding {
 		userID = chatID
 	}
 	mb := MailboxBinding{
-		ID:             link.ID,
-		TenantID:       "1",
-		MailboxID:      link.MailboxID,
-		MailboxAddress: link.Email,
-		TelegramChatID: chatID,
-		TelegramUserID: userID,
-		IsDefault:      link.IsActiveSelection,
-		NotifyEnabled:  true,
-		ContentPolicy:  ContentPolicy(link.ContentPolicy),
+		ID:              link.ID,
+		TenantID:        "1",
+		MailboxID:       link.MailboxID,
+		MailboxAddress:  link.Email,
+		TelegramChatID:  chatID,
+		TelegramUserID:  userID,
+		IsDefault:       link.IsActiveSelection,
+		NotifyEnabled:   true,
+		ContentPolicy:   ContentPolicy(link.ContentPolicy),
+		DelegatedScopes: append([]string(nil), link.DelegatedScopes...),
 	}
 	if mb.MailboxAddress == "" && link.Preferences != nil {
 		if v, ok := link.Preferences["mailbox_address"].(string); ok {

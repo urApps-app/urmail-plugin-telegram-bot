@@ -167,7 +167,7 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 							"email":               "alice@example.com",
 							"external_subject":    "1001",
 							"external_chat_id":    "1001",
-							"delegated_scopes":    []string{"mail:read", "mail:send", "ai:summarize"},
+							"delegated_scopes":    []string{"mail:read", "mail:send", "auth:challenge:respond"},
 							"content_policy":      "allow_send",
 							"is_active_selection": true,
 							"preferences":         map[string]any{"notify_enabled": true, "locale": "en"},
@@ -184,6 +184,7 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 			return bot.HostAPICallResponse{
 				Status: 200,
 				BodyB64: b64JSON(map[string]any{
+					"total": 1,
 					"messages": []map[string]any{
 						{"uid": 7, "folder": "INBOX", "from": "bob@example.com", "subject": "Hello", "received_at": time.Unix(1700000000, 0).UTC()},
 					},
@@ -316,13 +317,27 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 	if uniResp.Status != 200 {
 		t.Fatalf("expected 200 for /app/api/messages/unified, got %d", uniResp.Status)
 	}
+	var uniBody struct {
+		HasMore bool `json:"has_more"`
+		Total   int  `json:"total"`
+	}
+	uniRaw, _ := base64.StdEncoding.DecodeString(uniResp.BodyB64)
+	if err := json.Unmarshal(uniRaw, &uniBody); err != nil {
+		t.Fatalf("decode unified inbox response: %v", err)
+	}
+	if uniBody.HasMore {
+		t.Fatalf("expected has_more=false on final page (1 message, limit 20), got true")
+	}
 
-	// 4. Test OnEvent auth.login_challenge.v1 + approval callback
+	// 4. Test OnEvent auth.login_challenge.v1 (core v2 schema) + approval callback
 	challengePayload, _ := json.Marshal(bot.LoginChallengeData{
-		ChallengeID: "ch-1",
-		Token:       "one-time-tok",
-		Email:       "alice@example.com",
-		IP:          "1.2.3.4",
+		ChallengeID:    "ch-1",
+		ChallengeToken: "one-time-tok",
+		Email:          "alice@example.com",
+		RequestIP:      "1.2.3.4",
+		Purpose:        "login_mfa",
+		OriginHost:     "mail.example.com",
+		ExpiresAt:      "2026-12-16T00:00:00Z",
 	})
 	if err := app.OnEvent(ctx, bot.PluginEventEnvelope{
 		DeliveryID: "deliv-1",
@@ -708,135 +723,16 @@ func TestWASMPluginWidget_HideWhenLinked(t *testing.T) {
 
 	headers := map[string]string{"X-Urmail-Mailbox-ID": "42"}
 
-	// 1. Linked + hide_when_linked=true -> visible: false
+	// /widget route was removed in v4.2.0 (manifest v5 has no home_widgets).
 	resp := app.HandleHTTP(ctx, bot.PluginHTTPRequest{
 		Method:  "GET",
 		Path:    "/widget",
-		Query:   "config=" + url.QueryEscape(`{"hide_when_linked":true}`),
 		Headers: headers,
 	})
-	if resp.Status != 200 {
-		t.Fatalf("expected 200, got %d", resp.Status)
+	if resp.Status != 404 {
+		t.Fatalf("expected 404 for removed /widget route, got %d", resp.Status)
 	}
-	raw, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("unmarshal widget response: %v", err)
-	}
-	if vis, ok := body["visible"].(bool); !ok || vis {
-		t.Fatalf("expected visible=false when hide_when_linked=true and linked, got %v", body)
-	}
-
-	// 2. Linked + hide_when_linked=false -> structured DeclarativeWidgetPayload with i18n keys & items
-	resp = app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "GET",
-		Path:    "/widget",
-		Query:   "config=" + url.QueryEscape(`{"hide_when_linked":false}`),
-		Headers: headers,
-	})
-	if resp.Status != 200 {
-		t.Fatalf("expected 200, got %d", resp.Status)
-	}
-	raw, _ = base64.StdEncoding.DecodeString(resp.BodyB64)
-	body = nil
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("unmarshal widget response: %v", err)
-	}
-	if body["badge_key"] != "plugin.telegram-bot.widget.badge.connected" {
-		t.Fatalf("expected badge_key=connected, got %v", body)
-	}
-	if body["action_route"] != "/workspace/settings?tab=plugin:telegram-bot" {
-		t.Fatalf("expected action_route=/workspace/settings?tab=plugin:telegram-bot, got %v", body["action_route"])
-	}
-	if body["action_label_key"] != "plugin.telegram-bot.widget.action.manage" {
-		t.Fatalf("expected action_label_key, got %v", body["action_label_key"])
-	}
-	if _, hasHardcoded := body["value"]; hasHardcoded {
-		t.Fatalf("expected no hardcoded value field, got %v", body["value"])
-	}
-	if _, hasHardcoded := body["badge"]; hasHardcoded {
-		t.Fatalf("expected no hardcoded badge field, got %v", body["badge"])
-	}
-	items, ok := body["items"].([]any)
-	if !ok || len(items) != 3 {
-		t.Fatalf("expected 3 items, got %v", body["items"])
-	}
-	botItem, _ := items[0].(map[string]any)
-	if botItem["label_key"] != "plugin.telegram-bot.widget.item.bot" ||
-		botItem["meta_key"] != "plugin.telegram-bot.widget.item.bot_handle" ||
-		botItem["status"] != "ok" {
-		t.Fatalf("unexpected bot item: %v", botItem)
-	}
-	botParams, _ := botItem["meta_params"].(map[string]any)
-	if botParams["username"] != "urmail_test_bot" {
-		t.Fatalf("unexpected bot meta_params: %v", botParams)
-	}
-	acctItem, _ := items[1].(map[string]any)
-	if acctItem["label_key"] != "plugin.telegram-bot.widget.item.account" ||
-		acctItem["meta_key"] != "plugin.telegram-bot.widget.item.account_handle" ||
-		acctItem["status"] != "ok" {
-		t.Fatalf("unexpected account item: %v", acctItem)
-	}
-	acctParams, _ := acctItem["meta_params"].(map[string]any)
-	if acctParams["username"] != "alice_tg" {
-		t.Fatalf("unexpected account meta_params: %v", acctParams)
-	}
-
-	// 3. Unlinked + hide_when_linked=true -> empty state payload (still visible)
-	linked = false
-	resp = app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "GET",
-		Path:    "/widget",
-		Query:   "config=" + url.QueryEscape(`{"hide_when_linked":true}`),
-		Headers: headers,
-	})
-	if resp.Status != 200 {
-		t.Fatalf("expected 200, got %d", resp.Status)
-	}
-	raw, _ = base64.StdEncoding.DecodeString(resp.BodyB64)
-	body = nil
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("unmarshal widget response: %v", err)
-	}
-	if body["badge_key"] != "plugin.telegram-bot.widget.badge.unlinked" {
-		t.Fatalf("expected badge_key=unlinked, got %v", body)
-	}
-	emptyObj, ok := body["empty"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected empty object when unlinked, got %v", body)
-	}
-	if emptyObj["title_key"] != "plugin.telegram-bot.widget.empty.title" ||
-		emptyObj["description_key"] != "plugin.telegram-bot.widget.empty.description" ||
-		emptyObj["action_label_key"] != "plugin.telegram-bot.widget.empty.action" ||
-		emptyObj["action_route"] != "/workspace/settings?tab=plugin:telegram-bot" {
-		t.Fatalf("unexpected empty state: %v", emptyObj)
-	}
-
-	// 4. Unconfigured + unlinked -> unconfigured badge & empty state
-	if err := app.OnConfigChanged(ctx, []byte(`{}`)); err != nil {
-		t.Fatalf("OnConfigChanged empty: %v", err)
-	}
-	resp = app.HandleHTTP(ctx, bot.PluginHTTPRequest{
-		Method:  "GET",
-		Path:    "/widget",
-		Headers: headers,
-	})
-	if resp.Status != 200 {
-		t.Fatalf("expected 200, got %d", resp.Status)
-	}
-	raw, _ = base64.StdEncoding.DecodeString(resp.BodyB64)
-	body = nil
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("unmarshal widget response: %v", err)
-	}
-	if body["badge_key"] != "plugin.telegram-bot.widget.badge.unconfigured" {
-		t.Fatalf("expected badge_key=unconfigured, got %v", body)
-	}
-	emptyObj, _ = body["empty"].(map[string]any)
-	if emptyObj["title_key"] != "plugin.telegram-bot.widget.empty.unconfigured_title" ||
-		emptyObj["description_key"] != "plugin.telegram-bot.widget.empty.unconfigured_desc" {
-		t.Fatalf("unexpected unconfigured empty state: %v", emptyObj)
-	}
+	_ = linked
 }
 
 func TestWASMPluginLifecycle_BestEffortDeleteWebhook(t *testing.T) {

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -178,7 +179,7 @@ func (p *WASMPlugin) OnConfigChanged(ctx context.Context, rawConfig []byte) erro
 //	GET  /app                 Mini App static page (served by the host)
 //	*    /app/api/...         Mini App API (session token, see miniapp.go)
 //
-// Every other path (/status, /widget, /preferences, /links/..., /link-code,
+// Every other path (/status, /preferences, /links/..., /link-code, /bind-info,
 // /unlink) is only reachable through the host-internal mailbox bridge, which
 // sets X-Urmail-Mailbox-ID after authenticating the mailbox session.
 func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
@@ -207,9 +208,6 @@ func (p *WASMPlugin) HandleHTTP(ctx context.Context, req PluginHTTPRequest) Plug
 
 	case req.Method == "GET" && pathOnly == "/status":
 		return p.handleMailboxStatus(ctx, req)
-
-	case req.Method == "GET" && pathOnly == "/widget":
-		return p.handleMailboxWidget(ctx, req)
 
 	case req.Method == "POST" && pathOnly == "/link-code":
 		return p.handleMailboxLinkCode(ctx, req)
@@ -294,126 +292,6 @@ func mailboxIDFromHeaders(headers map[string]string) int64 {
 		return 0
 	}
 	return id
-}
-
-type widgetConfig struct {
-	HideWhenLinked bool `json:"hide_when_linked"`
-}
-
-func parseWidgetConfig(req PluginHTTPRequest) widgetConfig {
-	rawQuery := req.Query
-	if rawQuery == "" {
-		if _, after, ok := strings.Cut(req.Path, "?"); ok {
-			rawQuery = after
-		}
-	}
-	if rawQuery == "" {
-		return widgetConfig{}
-	}
-	vals, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return widgetConfig{}
-	}
-	rawCfg := strings.TrimSpace(vals.Get("config"))
-	if rawCfg == "" {
-		return widgetConfig{}
-	}
-	var cfg widgetConfig
-	if err := json.Unmarshal([]byte(rawCfg), &cfg); err != nil {
-		return widgetConfig{}
-	}
-	return cfg
-}
-
-const telegramSettingsRoute = "/workspace/settings?tab=plugin:telegram-bot"
-
-func (p *WASMPlugin) handleMailboxWidget(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
-	mailboxID := mailboxIDFromHeaders(req.Headers)
-	if mailboxID <= 0 {
-		return jsonResp(401, map[string]string{"error": "mailbox authorization required"})
-	}
-	configured, _ := p.bot.StatusSnapshot()
-	cfg, _ := p.backend.LoadCachedConfig(ctx)
-	dctx, err := p.backend.GetDispatchContext(ctx, "", "", "", mailboxID)
-	var bindings []MailboxBinding
-	if err == nil {
-		bindings = dctx.MailboxBindings
-	}
-	wcfg := parseWidgetConfig(req)
-	if wcfg.HideWhenLinked && len(bindings) > 0 {
-		return jsonResp(200, map[string]any{
-			"visible": false,
-		})
-	}
-
-	if len(bindings) == 0 {
-		badgeKey := "plugin.telegram-bot.widget.badge.unlinked"
-		emptyTitleKey := "plugin.telegram-bot.widget.empty.title"
-		emptyDescKey := "plugin.telegram-bot.widget.empty.description"
-		if !configured {
-			badgeKey = "plugin.telegram-bot.widget.badge.unconfigured"
-			emptyTitleKey = "plugin.telegram-bot.widget.empty.unconfigured_title"
-			emptyDescKey = "plugin.telegram-bot.widget.empty.unconfigured_desc"
-		}
-		return jsonResp(200, map[string]any{
-			"badge_key":     badgeKey,
-			"badge_variant": "secondary",
-			"empty": map[string]any{
-				"title_key":        emptyTitleKey,
-				"description_key":  emptyDescKey,
-				"action_label_key": "plugin.telegram-bot.widget.empty.action",
-				"action_route":     telegramSettingsRoute,
-			},
-		})
-	}
-
-	botItem := map[string]any{
-		"id":        "bot",
-		"label_key": "plugin.telegram-bot.widget.item.bot",
-		"status":    "ok",
-	}
-	if !configured {
-		botItem["status"] = "warn"
-		botItem["meta_key"] = "plugin.telegram-bot.widget.badge.unconfigured"
-	} else if uname := strings.TrimPrefix(strings.TrimSpace(cfg.BotUsername), "@"); uname != "" {
-		botItem["meta_key"] = "plugin.telegram-bot.widget.item.bot_handle"
-		botItem["meta_params"] = map[string]any{"username": uname}
-	} else {
-		botItem["meta_key"] = "plugin.telegram-bot.widget.item.bot_active"
-	}
-
-	primary := bindings[0]
-	accountItem := map[string]any{
-		"id":        "account",
-		"label_key": "plugin.telegram-bot.widget.item.account",
-		"status":    "ok",
-	}
-	if uname := strings.TrimPrefix(strings.TrimSpace(primary.TelegramUsername), "@"); uname != "" {
-		accountItem["meta_key"] = "plugin.telegram-bot.widget.item.account_handle"
-		accountItem["meta_params"] = map[string]any{"username": uname}
-	} else {
-		accountItem["meta_key"] = "plugin.telegram-bot.widget.item.account_chat_id"
-		accountItem["meta_params"] = map[string]any{"chat_id": primary.TelegramChatID}
-	}
-
-	notifItem := map[string]any{
-		"id":        "notifications",
-		"label_key": "plugin.telegram-bot.widget.item.notifications",
-		"status":    "ok",
-		"meta_key":  "plugin.telegram-bot.widget.item.notifications_on",
-	}
-	if !primary.NotifyEnabled {
-		notifItem["status"] = "idle"
-		notifItem["meta_key"] = "plugin.telegram-bot.widget.item.notifications_paused"
-	}
-
-	return jsonResp(200, map[string]any{
-		"badge_key":        "plugin.telegram-bot.widget.badge.connected",
-		"badge_variant":    "success",
-		"items":            []map[string]any{botItem, accountItem, notifItem},
-		"action_route":     telegramSettingsRoute,
-		"action_label_key": "plugin.telegram-bot.widget.action.manage",
-	})
 }
 
 func (p *WASMPlugin) handleMailboxUnlinkAll(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
@@ -592,6 +470,13 @@ func (p *WASMPlugin) handleMailboxPreferences(ctx context.Context, req PluginHTT
 		return jsonResp(500, map[string]string{"error": err.Error()})
 	}
 	return jsonResp(200, map[string]any{"preferences": updated})
+}
+
+func constantTimeEqualStr(a, b string) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 // handleWebhook authenticates a Telegram update. The host strips every header

@@ -58,4 +58,26 @@ describe("Mini App API transport", () => {
     await authenticateMiniApp("auth_date=1&hash=h");
     expect(calls[0]).toBe(`${TG_API_BASE}/auth`);
   });
+
+  it("parses both string and object error payloads", async () => {
+    globalThis.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ error: "BIND_TOKEN_INVALID" }), { status: 400 }),
+    ) as typeof fetch;
+    await expect(getTgOpsStatus()).rejects.toMatchObject({
+      status: 400,
+      code: "BIND_TOKEN_INVALID",
+    });
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ error: { code: "AI_QUOTA_EXCEEDED", message: "Quota full" } }),
+        { status: 429 },
+      ),
+    ) as typeof fetch;
+    await expect(getTgOpsStatus()).rejects.toMatchObject({
+      status: 429,
+      code: "AI_QUOTA_EXCEEDED",
+      message: "Quota full",
+    });
+  });
 });

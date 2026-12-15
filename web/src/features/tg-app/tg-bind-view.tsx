@@ -194,7 +194,7 @@ export function TgBindView({
           <p className="mt-1 text-xs leading-relaxed text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
             {t("tg_app.bind_token_desc", {
               defaultValue:
-                "请在 urMail 网页端「工作台设置 → Telegram 机器人」中点击「生成绑定码」，然后粘贴一次性绑定码、/bind 命令或 Deep Link。",
+                "请在 urMail 网页端「工作台设置 → 已连接应用 → Telegram Bot」中生成一次性绑定码，然后粘贴绑定码、/bind 命令或 Deep Link。",
             })}
           </p>
 

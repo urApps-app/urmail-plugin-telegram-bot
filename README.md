@@ -2,7 +2,7 @@
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
-Version 4.0.0 requires urMail 2.0, Host ABI 3, and UI contract 2.
+Version 4.2.0 requires urMail 2.0+ (tested up to 2.9.1), Host ABI 3, and UI contract 2.
 
 ## Features
 
@@ -80,6 +80,14 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
    `/hooks/telegram/webhook`.
 
 ## Changelog
+
+### 4.2.0
+
+- **Security**: Strictly scope Push 2FA (`auth.login_challenge.v1`) and login anomaly (`auth.login_failed_anomaly.v1`) delivery to the matching mailbox/email, requiring `auth:challenge:respond` for 2FA challenges.
+- **Compatibility**: Align `auth.login_challenge.v1` (`challenge_token`, `request_ip`, `origin_host`) and operational alert payloads (`alert_key`/`kind`/`state`, `run_uid`/`scope`/`error`) with urMail core v2.9.1; upgrade `sdk/plugin-go` to `v1.3.0`.
+- **Workspace notifications**: Add opt-in `notify_sync_alerts` toggle (default `false`) for M5 calendar sync-scheduling alerts (metadata-only) and attach workspace deep-link buttons on forwarded workspace notifications.
+- **Reliability & Mini App**: Persist long-folder `FolderCodec` mappings in Host KV, add `defer recover()` to `on_notify`, fix unified inbox `has_more` pagination and Mini App string/object error code parsing.
+- **Cleanup & i18n**: Remove orphaned `ui/index.html`, `/widget`, `bot/runtime.go`, dead `generate_link_code` / duplicate `test` actions, and dead i18n keys; complete `en`/`zh-CN` i18n parity for Console schemas and Mini App.
 
 ### 4.0.0
 

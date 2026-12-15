@@ -30,9 +30,15 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Run tests
-        run: make test
+      - name: Run Go tests & WASM vet
+        run: |
+          make check-version
+          go test -count=1 -race ./...
+          GOOS=wasip1 GOARCH=wasm go vet ./...
 
       # `make build` runs `npm ci` inside web/ (see Makefile).
       - name: Build plugin
         run: make build
+
+      - name: Run Mini App tests
+        run: cd web && npx vitest run

@@ -215,11 +215,15 @@ type MailboxBinding struct {
 	Filters            NotificationFilter `json:"filters,omitempty"`
 	AutoSummaryOnMatch bool               `json:"auto_summary_on_match"`
 	ContentPolicy      ContentPolicy      `json:"content_policy,omitempty"`
+	DelegatedScopes    []string           `json:"delegated_scopes,omitempty"`
 }
 
 // PanelBinding represents a Telegram chat <-> urMail panel user binding.
 type PanelBinding struct {
 	UserID              FlexString `json:"user_id"`
+	MailboxID           int64      `json:"mailbox_id,omitempty"`
+	Email               string     `json:"email,omitempty"`
+	DelegatedScopes     []string   `json:"delegated_scopes,omitempty"`
 	TelegramChatID      int64      `json:"telegram_chat_id"`
 	TelegramUserID      int64      `json:"telegram_user_id"`
 	TelegramUsername    string     `json:"telegram_username,omitempty"`
@@ -407,6 +411,7 @@ type WebAppInfo struct {
 // InlineButton represents a Telegram inline keyboard button.
 type InlineButton struct {
 	Text         string      `json:"text"`
+	URL          string      `json:"url,omitempty"`
 	CallbackData string      `json:"callback_data,omitempty"`
 	WebApp       *WebAppInfo `json:"web_app,omitempty"`
 }
@@ -500,50 +505,85 @@ type MessageReceivedData struct {
 
 // LoginAnomalyData is the payload for auth.login_failed_anomaly.v1.
 type LoginAnomalyData struct {
-	Email     string `json:"email"`
-	IP        string `json:"ip"`
-	Location  string `json:"location,omitempty"`
-	UserAgent string `json:"user_agent,omitempty"`
-	Reason    string `json:"reason"`
-	Attempts  int    `json:"attempts"`
+	MailboxID int64      `json:"mailbox_id,omitempty"`
+	UserID    FlexString `json:"user_id,omitempty"`
+	Email     string     `json:"email"`
+	IP        string     `json:"ip"`
+	Location  string     `json:"location,omitempty"`
+	UserAgent string     `json:"user_agent,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
+	Attempts  int        `json:"attempts"`
 }
 
 // LoginChallengeData is the payload for auth.login_challenge.v1.
 type LoginChallengeData struct {
-	ChallengeID string `json:"challenge_id"`
-	Token       string `json:"token,omitempty"`
-	MailboxID   int64  `json:"mailbox_id,omitempty"`
-	Email       string `json:"email"`
-	IP          string `json:"ip"`
-	Location    string `json:"location,omitempty"`
-	UserAgent   string `json:"user_agent,omitempty"`
+	ChallengeID    string     `json:"challenge_id"`
+	ChallengeToken string     `json:"challenge_token,omitempty"`
+	Token          string     `json:"token,omitempty"`
+	UserID         FlexString `json:"user_id,omitempty"`
+	MailboxID      int64      `json:"mailbox_id,omitempty"`
+	Email          string     `json:"email"`
+	Purpose        string     `json:"purpose,omitempty"`
+	OriginHost     string     `json:"origin_host,omitempty"`
+	RequestIP      string     `json:"request_ip,omitempty"`
+	IP             string     `json:"ip,omitempty"`
+	Location       string     `json:"location,omitempty"`
+	UserAgent      string     `json:"user_agent,omitempty"`
+	ExpiresAt      string     `json:"expires_at,omitempty"`
+}
+
+// EffectiveToken returns challenge_token (core v2 schema) falling back to legacy token.
+func (d LoginChallengeData) EffectiveToken() string {
+	if s := strings.TrimSpace(d.ChallengeToken); s != "" {
+		return s
+	}
+	return strings.TrimSpace(d.Token)
+}
+
+// EffectiveIP returns request_ip (core v2 schema) falling back to legacy ip.
+func (d LoginChallengeData) EffectiveIP() string {
+	if s := strings.TrimSpace(d.RequestIP); s != "" {
+		return s
+	}
+	return strings.TrimSpace(d.IP)
 }
 
 // DomainDNSErrorData is the payload for domain.dns_error.v1.
 type DomainDNSErrorData struct {
-	Domain     string `json:"domain"`
-	RecordType string `json:"record_type"`
-	Error      string `json:"error"`
+	Domain     string `json:"domain,omitempty"`
+	RecordType string `json:"record_type,omitempty"`
+	Error      string `json:"error,omitempty"`
+	AlertKey   string `json:"alert_key,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	State      string `json:"state,omitempty"`
 }
 
 // QuotaWarningData is the payload for quota.warning.v1.
 type QuotaWarningData struct {
-	Resource    string  `json:"resource"`
-	UsedPercent float64 `json:"used_percent"`
+	Resource    string  `json:"resource,omitempty"`
+	UsedPercent float64 `json:"used_percent,omitempty"`
 	Detail      string  `json:"detail,omitempty"`
+	AlertKey    string  `json:"alert_key,omitempty"`
+	Kind        string  `json:"kind,omitempty"`
+	State       string  `json:"state,omitempty"`
 }
 
 // BounceRateHighData is the payload for bounce_rate.high.v1.
 type BounceRateHighData struct {
-	Domain     string  `json:"domain"`
-	BounceRate float64 `json:"bounce_rate"`
-	Window     string  `json:"window"`
+	Domain     string  `json:"domain,omitempty"`
+	BounceRate float64 `json:"bounce_rate,omitempty"`
+	Window     string  `json:"window,omitempty"`
+	AlertKey   string  `json:"alert_key,omitempty"`
+	Kind       string  `json:"kind,omitempty"`
+	State      string  `json:"state,omitempty"`
 }
 
 // BackupFailedData is the payload for backup.failed.v1.
 type BackupFailedData struct {
-	Target string `json:"target"`
-	Error  string `json:"error"`
+	Target string `json:"target,omitempty"`
+	RunUID string `json:"run_uid,omitempty"`
+	Scope  string `json:"scope,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // TelegramUpdate represents a subset of the Telegram Bot API Update object.

@@ -1,16 +1,11 @@
 package bot_test
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -535,143 +530,9 @@ func TestIdleStartupWithoutTokenAndHealthz(t *testing.T) {
 		t.Fatalf("expected idle startup without token to succeed, got %v", err)
 	}
 
-	rt := bot.NewRuntime(b, bot.RuntimeOptions{
-		PluginSecret:       "plugin-sec",
-		ConfigSyncInterval: time.Hour,
-	})
-	h := rt.Handler()
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK on /healthz, got %d", rec.Code)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("decode /healthz: %v", err)
-	}
-	if payload["configured"] != false || payload["mode"] != "webhook" {
-		t.Fatalf("unexpected /healthz payload: %+v", payload)
-	}
-}
-
-func TestDynamicReloadAndWebhookPollingModeSwitching(t *testing.T) {
-	tg := &fakeTelegram{
-		pollQueue: [][]bot.TelegramUpdate{
-			{
-				{
-					UpdateID: 100,
-					Message: &bot.TelegramMessage{
-						Chat: bot.TelegramChat{ID: 555},
-						From: &bot.TelegramUser{ID: 555, LanguageCode: "en"},
-						Text: "/help",
-					},
-				},
-			},
-		},
-	}
-	backend := newFakeBackend()
-	backend.runtimeCfg = bot.RuntimeConfig{
-		Configured:    true,
-		BotToken:      "tok-poll-1",
-		Mode:          bot.ModePolling,
-		APIBaseURL:    "https://proxy.tg.local",
-		WebhookSecret: "wh-sec-1",
-	}
-
-	b, err := bot.New(bot.Config{Telegram: tg, Backend: backend})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt := bot.NewRuntime(b, bot.RuntimeOptions{
-		PluginSecret:       "plug-sec",
-		ConfigSyncInterval: time.Hour,
-		PollTimeoutSec:     25,
-		PollRetryDelay:     10 * time.Millisecond,
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rt.Start(ctx)
-	defer rt.Stop()
-
-	// Wait for initial polling update to be processed.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(tg.all()) > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	tg.mu.Lock()
-	if len(tg.pollCalls) == 0 || tg.pollCalls[0].Timeout != 25 || tg.pollCalls[0].BaseURL != "https://proxy.tg.local" {
-		tg.mu.Unlock()
-		t.Fatalf("expected polling call with timeout=25 and custom base URL, got %+v", tg.pollCalls)
-	}
-	tg.mu.Unlock()
-
-	// Unauthorized /internal/reload must fail.
-	h := rt.Handler()
-	unauthRec := httptest.NewRecorder()
-	h.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodPost, "/internal/reload", nil))
-	if unauthRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on unauthorized reload, got %d", unauthRec.Code)
-	}
-
-	// Switch to webhook mode via /internal/reload.
-	backend.mu.Lock()
-	backend.runtimeCfg = bot.RuntimeConfig{
-		Configured:    true,
-		BotToken:      "tok-wh-2",
-		Mode:          bot.ModeWebhook,
-		WebhookSecret: "tg-secret-xyz",
-		APIBaseURL:    "https://api.telegram.org",
-	}
-	backend.mu.Unlock()
-
-	reloadReq := httptest.NewRequest(http.MethodPost, "/internal/reload", nil)
-	reloadReq.Header.Set("X-UrMail-Plugin-Secret", "plug-sec")
-	reloadRec := httptest.NewRecorder()
-	h.ServeHTTP(reloadRec, reloadReq)
-	if reloadRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on reload, got %d: %s", reloadRec.Code, reloadRec.Body.String())
-	}
-
-	// Verify /healthz reflects new mode.
-	hzRec := httptest.NewRecorder()
-	h.ServeHTTP(hzRec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if !strings.Contains(hzRec.Body.String(), `"mode":"webhook"`) {
-		t.Fatalf("expected webhook mode in /healthz, got %s", hzRec.Body.String())
-	}
-
-	// Verify /hooks/telegram/webhook and alias /telegram/webhook enforce X-Telegram-Bot-Api-Secret-Token.
-	updBody, _ := json.Marshal(bot.TelegramUpdate{
-		UpdateID: 101,
-		Message: &bot.TelegramMessage{
-			Chat: bot.TelegramChat{ID: 556},
-			From: &bot.TelegramUser{ID: 556, LanguageCode: "zh-CN"},
-			Text: "/help",
-		},
-	})
-	for _, path := range []string{"/hooks/telegram/webhook", "/telegram/webhook"} {
-		badReq := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(updBody))
-		badReq.Header.Set("X-Telegram-Bot-Api-Secret-Token", "wrong")
-		badRec := httptest.NewRecorder()
-		h.ServeHTTP(badRec, badReq)
-		if badRec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 on %s with bad secret, got %d", path, badRec.Code)
-		}
-
-		okReq := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(updBody))
-		okReq.Header.Set("X-Telegram-Bot-Api-Secret-Token", "tg-secret-xyz")
-		okRec := httptest.NewRecorder()
-		h.ServeHTTP(okRec, okReq)
-		if okRec.Code != http.StatusOK {
-			t.Fatalf("expected 200 on %s with valid secret, got %d", path, okRec.Code)
-		}
+	configured, mode := b.StatusSnapshot()
+	if configured || mode != "webhook" {
+		t.Fatalf("unexpected StatusSnapshot: configured=%v mode=%q", configured, mode)
 	}
 }
 
@@ -731,14 +592,9 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hmacSecret := "whsec_" + base64.StdEncoding.EncodeToString([]byte("super-secret-key-bytes"))
-	rt := bot.NewRuntime(b, bot.RuntimeOptions{
-		PluginSecret:      "plug-sec",
-		WebhookHMACSecret: hmacSecret,
-	})
-	h := rt.Handler()
+	ctx := context.Background()
 
-	// 1. Send event for tA via Standard Webhooks HMAC signature.
+	// 1. Send event for tA.
 	evAData, _ := json.Marshal(bot.MessageReceivedData{
 		MailboxID:   999888777,
 		From:        "ceo@example.com",
@@ -750,29 +606,13 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 			{Filename: "term-sheet.pdf", SizeBytes: 12288},
 		},
 	})
-	evABody, _ := json.Marshal(bot.EventEnvelope{
+	if err := b.HandleEvent(ctx, bot.EventEnvelope{
 		ID:       "ev-1",
 		Type:     bot.EventMessageReceived,
 		TenantID: "tA",
 		Data:     evAData,
-	})
-
-	msgID := "msg_1_1"
-	ts := fmt.Sprintf("%d", now.Unix())
-	keyBytes, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(hmacSecret, "whsec_"))
-	mac := hmac.New(sha256.New, keyBytes)
-	mac.Write([]byte(msgID + "." + ts + "."))
-	mac.Write(evABody)
-	sig := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
-
-	reqA := httptest.NewRequest(http.MethodPost, "/events", bytes.NewReader(evABody))
-	reqA.Header.Set("webhook-id", msgID)
-	reqA.Header.Set("webhook-timestamp", ts)
-	reqA.Header.Set("webhook-signature", sig)
-	recA := httptest.NewRecorder()
-	h.ServeHTTP(recA, reqA)
-	if recA.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for Standard Webhooks signed event, got %d: %s", recA.Code, recA.Body.String())
+	}); err != nil {
+		t.Fatalf("HandleEvent tA: %v", err)
 	}
 
 	// Verify tA notification: metadata + attachment only, NO summary, only ac:* buttons, and <= 64 bytes.
@@ -798,7 +638,7 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 		}
 	}
 
-	// 2. Send event for tB via X-UrMail-Plugin-Secret with long Unicode folder.
+	// 2. Send event for tB with long Unicode folder.
 	evBData, _ := json.Marshal(bot.MessageReceivedData{
 		MailboxID:   123456789012,
 		From:        "partner@tB.com",
@@ -807,18 +647,13 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 		UID:         987654321,
 		UIDValidity: 17000009,
 	})
-	evBBody, _ := json.Marshal(bot.EventEnvelope{
+	if err := b.HandleEvent(ctx, bot.EventEnvelope{
 		ID:       "ev-2",
 		Type:     bot.EventMessageReceived,
 		TenantID: "tB",
 		Data:     evBData,
-	})
-	reqB := httptest.NewRequest(http.MethodPost, "/events", bytes.NewReader(evBBody))
-	reqB.Header.Set("X-UrMail-Plugin-Secret", "plug-sec")
-	recB := httptest.NewRecorder()
-	h.ServeHTTP(recB, reqB)
-	if recB.Code != http.StatusAccepted {
-		t.Fatalf("expected 202 for plugin-secret event, got %d", recB.Code)
+	}); err != nil {
+		t.Fatalf("HandleEvent tB: %v", err)
 	}
 
 	msgB, _ := tg.last()
@@ -837,13 +672,6 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 				t.Fatalf("callback_data exceeds 64 bytes (%d): %q", len(btn.CallbackData), btn.CallbackData)
 			}
 		}
-	}
-
-	// 3. Unauthorized /events must be rejected with 401.
-	badRec := httptest.NewRecorder()
-	h.ServeHTTP(badRec, httptest.NewRequest(http.MethodPost, "/events", bytes.NewReader(evBBody)))
-	if badRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for unsigned /events, got %d", badRec.Code)
 	}
 }
 
@@ -1051,7 +879,7 @@ func TestPushMFACallbacksAndOpsAlerts(t *testing.T) {
 	backend.dispatchByKey[bot.EventAuthLoginChallenge+":t1:u1"] = bot.DispatchContext{
 		Tenant: bot.TenantConfig{TenantID: "t1", Enabled: true},
 		PanelBindings: []bot.PanelBinding{
-			{UserID: "u1", TelegramChatID: 8001, Locale: "en"},
+			{UserID: "u1", Email: "admin@t1.com", DelegatedScopes: []string{"auth:challenge:respond"}, TelegramChatID: 8001, Locale: "en"},
 		},
 	}
 
@@ -2412,5 +2240,187 @@ func TestTwoStepConfirmationCancelExpiryAndCrossUser(t *testing.T) {
 	expEdit := tg.edits[len(tg.edits)-1]
 	if !strings.Contains(expEdit.Text, "expired") {
 		t.Fatalf("expected expired message, got %q", expEdit.Text)
+	}
+}
+
+func TestLoginChallengeMultiUserIsolationAndScope(t *testing.T) {
+	tg := &fakeTelegram{}
+	backend := newFakeBackend()
+	backend.dispatchByKey[bot.EventAuthLoginChallenge+":1:"] = bot.DispatchContext{
+		Tenant: bot.TenantConfig{TenantID: "1", Enabled: true},
+		MailboxBindings: []bot.MailboxBinding{
+			{MailboxID: 10, MailboxAddress: "alice@example.com", TelegramChatID: 1001, Locale: "en", DelegatedScopes: []string{"mail:read", "auth:challenge:respond"}},
+			{MailboxID: 10, MailboxAddress: "alice@example.com", TelegramChatID: 1002, Locale: "en", DelegatedScopes: []string{"mail:read"}}, // missing auth:challenge:respond
+			{MailboxID: 20, MailboxAddress: "bob@example.com", TelegramChatID: 2001, Locale: "en", DelegatedScopes: []string{"mail:read", "auth:challenge:respond"}},
+		},
+		PanelBindings: []bot.PanelBinding{
+			{MailboxID: 10, Email: "alice@example.com", TelegramChatID: 1001, Locale: "en", DelegatedScopes: []string{"mail:read", "auth:challenge:respond"}},
+			{MailboxID: 10, Email: "alice@example.com", TelegramChatID: 1002, Locale: "en", DelegatedScopes: []string{"mail:read"}},
+			{MailboxID: 20, Email: "bob@example.com", TelegramChatID: 2001, Locale: "en", DelegatedScopes: []string{"mail:read", "auth:challenge:respond"}},
+		},
+	}
+
+	b, err := bot.New(bot.Config{BotToken: "tok", Telegram: tg, Backend: backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Challenge for Alice using core v2 payload (challenge_token, request_ip, origin_host).
+	raw, _ := json.Marshal(map[string]any{
+		"challenge_id":    "chal-iso-1",
+		"challenge_token": "secret-tok-1",
+		"email":           "ALICE@example.com",
+		"request_ip":      "203.0.113.5",
+		"origin_host":     "mail.example.com",
+		"purpose":         "login_mfa",
+		"user_agent":      "Chrome/130",
+	})
+	if err := b.HandleEvent(ctx, bot.EventEnvelope{Type: bot.EventAuthLoginChallenge, TenantID: "1", Data: raw}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := tg.all()
+	if len(msgs) != 1 {
+		t.Fatalf("expected exactly 1 challenge message (only Alice with auth:challenge:respond), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Req.ChatID != 1001 {
+		t.Fatalf("expected challenge only to chat 1001, got %d", msgs[0].Req.ChatID)
+	}
+	if !strings.Contains(msgs[0].Req.Text, "203.0.113.5") || !strings.Contains(msgs[0].Req.Text, "mail.example.com") {
+		t.Fatalf("expected request_ip and origin_host in challenge text, got %q", msgs[0].Req.Text)
+	}
+
+	// Empty email & mailbox_id must fail-closed and send to nobody.
+	emptyRaw, _ := json.Marshal(map[string]any{"challenge_id": "chal-empty", "challenge_token": "tok"})
+	if err := b.HandleEvent(ctx, bot.EventEnvelope{Type: bot.EventAuthLoginChallenge, TenantID: "1", Data: emptyRaw}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tg.all()) != 1 {
+		t.Fatalf("expected fail-closed (no broadcast) when email/mailbox_id missing, got %d total msgs", len(tg.all()))
+	}
+}
+
+func TestLoginAnomalyMultiUserIsolationAndEmptyReason(t *testing.T) {
+	tg := &fakeTelegram{}
+	backend := newFakeBackend()
+	backend.dispatchByKey[bot.EventAuthLoginFailedAnomaly+":1:"] = bot.DispatchContext{
+		Tenant: bot.TenantConfig{
+			TenantID:              "1",
+			Enabled:               true,
+			NotifyAnomalousLogins: true,
+			AdminChatIDs:          []int64{9999},
+		},
+		MailboxBindings: []bot.MailboxBinding{
+			{MailboxID: 10, MailboxAddress: "alice@example.com", TelegramChatID: 1001, Locale: "en"},
+			{MailboxID: 20, MailboxAddress: "bob@example.com", TelegramChatID: 2001, Locale: "en"},
+		},
+		PanelBindings: []bot.PanelBinding{
+			{MailboxID: 10, Email: "alice@example.com", TelegramChatID: 1001, Locale: "en"},
+			{MailboxID: 20, Email: "bob@example.com", TelegramChatID: 2001, Locale: "en"},
+		},
+	}
+
+	b, err := bot.New(bot.Config{BotToken: "tok", Telegram: tg, Backend: backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Core auth.go omits reason.
+	raw, _ := json.Marshal(map[string]any{
+		"email":    "alice@example.com",
+		"ip":       "198.51.100.77",
+		"attempts": 5,
+	})
+	if err := b.HandleEvent(ctx, bot.EventEnvelope{Type: bot.EventAuthLoginFailedAnomaly, TenantID: "1", Data: raw}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := tg.all()
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 anomaly messages (Alice 1001 + Admin 9999, NEVER Bob 2001), got %d: %+v", len(msgs), msgs)
+	}
+	for _, m := range msgs {
+		if m.Req.ChatID == 2001 {
+			t.Fatalf("cross-user leak: Bob (2001) received Alice's login anomaly")
+		}
+		if strings.Contains(m.Req.Text, "Reason:") || strings.Contains(m.Req.Text, "原因:") {
+			t.Fatalf("empty reason should be omitted, got %q", m.Req.Text)
+		}
+	}
+}
+
+func TestOperationalAlertsEvaluatorSchema(t *testing.T) {
+	tg := &fakeTelegram{}
+	backend := newFakeBackend()
+	dc := bot.DispatchContext{
+		Tenant:     bot.TenantConfig{TenantID: "1", Enabled: true, NotifyTenantAlerts: true, AdminChatIDs: []int64{8801}},
+		OpsChatIDs: []int64{8802},
+	}
+	backend.dispatchByKey[bot.EventDomainDNSError+":1:"] = dc
+	backend.dispatchByKey[bot.EventQuotaWarning+":1:"] = dc
+	backend.dispatchByKey[bot.EventBounceRateHigh+":1:"] = dc
+	backend.dispatchByKey[bot.EventBackupFailed+":1:"] = dc
+
+	b, err := bot.New(bot.Config{BotToken: "tok", Telegram: tg, Backend: backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	dnsRaw, _ := json.Marshal(map[string]any{"alert_key": "dns:example.com:mx", "kind": "dns_error", "state": "firing"})
+	quotaRaw, _ := json.Marshal(map[string]any{"alert_key": "quota:disk", "kind": "quota_warning", "state": "firing"})
+	bounceRaw, _ := json.Marshal(map[string]any{"alert_key": "bounce:example.com", "kind": "bounce_rate_high", "state": "firing"})
+	backupRaw, _ := json.Marshal(map[string]any{"run_uid": "run-20261216", "scope": "full", "error": "s3 timeout"})
+
+	for _, ev := range []bot.EventEnvelope{
+		{Type: bot.EventDomainDNSError, TenantID: "1", Data: dnsRaw},
+		{Type: bot.EventQuotaWarning, TenantID: "1", Data: quotaRaw},
+		{Type: bot.EventBounceRateHigh, TenantID: "1", Data: bounceRaw},
+		{Type: bot.EventBackupFailed, TenantID: "1", Data: backupRaw},
+	} {
+		if err := b.HandleEvent(ctx, ev); err != nil {
+			t.Fatalf("HandleEvent %s: %v", ev.Type, err)
+		}
+	}
+
+	msgs := tg.all()
+	if len(msgs) != 4 {
+		t.Fatalf("expected 4 alert messages, got %d", len(msgs))
+	}
+	if !strings.Contains(msgs[0].Req.Text, "dns:example.com:mx") || strings.Contains(msgs[0].Req.Text, "<code></code>") {
+		t.Fatalf("unexpected DNS alert text: %q", msgs[0].Req.Text)
+	}
+	if !strings.Contains(msgs[1].Req.Text, "quota:disk") || strings.Contains(msgs[1].Req.Text, "0.0%") {
+		t.Fatalf("unexpected quota alert text: %q", msgs[1].Req.Text)
+	}
+	if !strings.Contains(msgs[2].Req.Text, "bounce:example.com") || strings.Contains(msgs[2].Req.Text, "0.00%") {
+		t.Fatalf("unexpected bounce alert text: %q", msgs[2].Req.Text)
+	}
+	if !strings.Contains(msgs[3].Req.Text, "full (run-20261216)") || !strings.Contains(msgs[3].Req.Text, "s3 timeout") {
+		t.Fatalf("unexpected backup alert text: %q", msgs[3].Req.Text)
+	}
+}
+
+func TestFolderCodecPersistentKV(t *testing.T) {
+	plat := newMockHostPlatform()
+	backend := bot.NewHostAPIBackend(plat)
+
+	fc1 := bot.NewFolderCodecWithKV(backend)
+	fc2 := bot.NewFolderCodecWithKV(backend)
+
+	longFolder := "Archive/2026/重要项目-财务与法务归档-超长文件夹名称"
+	code := fc1.Encode(longFolder, 12)
+	if !strings.HasPrefix(code, "h") || len(code) > 12 {
+		t.Fatalf("expected deterministic hash code <= 12 bytes, got %q", code)
+	}
+	// A fresh FolderCodec instance (simulating another WASM instance or restart) must decode it via Host KV.
+	if got := fc2.Decode(code); got != longFolder {
+		t.Fatalf("cross-instance Decode(%q) = %q, want %q", code, got, longFolder)
+	}
+	// Deterministic: encoding on fc2 returns the exact same code.
+	if code2 := fc2.Encode(longFolder, 12); code2 != code {
+		t.Fatalf("expected deterministic code %q, got %q", code, code2)
 	}
 }

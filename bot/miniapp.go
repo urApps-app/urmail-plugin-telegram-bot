@@ -600,8 +600,9 @@ func (h *MiniAppHandler) handleUnifiedMessages(ctx context.Context, req PluginHT
 		all = nil
 	} else {
 		end := offset + limit
-		if end > len(all) {
+		if end < len(all) {
 			anyMore = true
+		} else {
 			end = len(all)
 		}
 		all = all[offset:end]

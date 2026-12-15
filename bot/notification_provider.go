@@ -14,6 +14,7 @@ type NotificationDelivery struct {
 	Notification struct {
 		TypeID string          `json:"type_id"`
 		Params json.RawMessage `json:"params"`
+		Link   string          `json:"link,omitempty"`
 	} `json:"notification"`
 	BindingID       int64  `json:"binding_id"`
 	ExternalSubject string `json:"external_subject"`
@@ -72,7 +73,11 @@ func (p *WASMPlugin) DeliverNotification(ctx context.Context, mailboxID int64, r
 			return nil
 		}
 		text := workspaceNotificationText(delivery.Notification.TypeID, binding.Locale)
-		if err := p.tg.SendMessage(ctx, token, SendMessageRequest{ChatID: chatID, Text: text, DisableLink: true}); err != nil {
+		req := SendMessageRequest{ChatID: chatID, Text: text, DisableLink: true}
+		if deepURL := workspaceNotificationURL(p.backend.GetSiteBaseURL(ctx), delivery.Notification.Link); deepURL != "" {
+			req.Buttons = [][]InlineButton{{{Text: workspaceOpenButtonLabel(binding.Locale), URL: deepURL}}}
+		}
+		if err := p.tg.SendMessage(ctx, token, req); err != nil {
 			return err
 		}
 	}
@@ -102,12 +107,54 @@ func workspaceNotificationText(typeID, locale string) string {
 			return "urMail 笔记有新评论"
 		}
 		return "New note comment in urMail"
+	case "sync.notify_failed":
+		if zh {
+			return "urMail 日历同步通知发送失败，请前往工作台检查同步状态"
+		}
+		return "urMail calendar sync notification failed; check sync status in Workspace"
+	case "sync.notify_uncertain":
+		if zh {
+			return "urMail 日历同步通知状态待确认，请前往工作台检查同步状态"
+		}
+		return "urMail calendar sync notification status is uncertain; check sync status in Workspace"
+	case "sync.scheduling_locked":
+		if zh {
+			return "urMail 日历外部调度已被暂停保护，请前往工作台检查同步设置"
+		}
+		return "urMail external calendar scheduling is paused for protection; check sync settings in Workspace"
+	case "sync.scheduling_unverified":
+		if zh {
+			return "urMail 外部日历调度权限未验证，请前往工作台检查来源配置"
+		}
+		return "urMail external calendar scheduling is unverified; check source settings in Workspace"
 	default:
 		if zh {
 			return "urMail 有新通知"
 		}
 		return "New notification in urMail"
 	}
+}
+
+func workspaceOpenButtonLabel(locale string) string {
+	if strings.HasPrefix(NormalizeLocale(locale), "zh") {
+		return "在工作台中打开"
+	}
+	return "Open in Workspace"
+}
+
+func workspaceNotificationURL(siteBaseURL, link string) string {
+	base := strings.TrimRight(strings.TrimSpace(siteBaseURL), "/")
+	if !strings.HasPrefix(base, "https://") && !strings.HasPrefix(base, "http://") {
+		return ""
+	}
+	rel := strings.TrimSpace(link)
+	if rel != "/workspace" && !strings.HasPrefix(rel, "/workspace/") && !strings.HasPrefix(rel, "/workspace?") {
+		return ""
+	}
+	if strings.Contains(rel, "//") || strings.Contains(rel, "..") || strings.ContainsAny(rel, " \t\r\n") {
+		return ""
+	}
+	return base + rel
 }
 
 // forwardsWorkspaceNotification applies the plugin's own per-mailbox switches.
@@ -130,6 +177,8 @@ func (p *WASMPlugin) forwardsWorkspaceNotification(ctx context.Context, mailboxI
 		return prefs.NotifyTaskDue
 	case "note.comment":
 		return prefs.NotifyNoteComment
+	case "sync.notify_failed", "sync.notify_uncertain", "sync.scheduling_locked", "sync.scheduling_unverified":
+		return prefs.NotifySyncAlerts
 	default:
 		return false
 	}

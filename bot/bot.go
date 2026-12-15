@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -24,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -40,19 +40,31 @@ func escHTML(s string) string {
 	return html.EscapeString(s)
 }
 
-// FolderCodec encodes IMAP folder names into compact tokens so callback_data stays <= 64 bytes.
-type FolderCodec struct {
-	mu      sync.RWMutex
-	toCode  map[string]string
-	toName  map[string]string
-	counter atomic.Uint64
+type folderCodecKV interface {
+	GetFolderCode(ctx context.Context, code string) (string, bool, error)
+	PutFolderCode(ctx context.Context, code, folder string) error
 }
 
-// NewFolderCodec creates a new FolderCodec.
+// FolderCodec encodes IMAP folder names into compact tokens so callback_data stays <= 64 bytes.
+type FolderCodec struct {
+	mu     sync.RWMutex
+	toCode map[string]string
+	toName map[string]string
+	kv     folderCodecKV
+}
+
+// NewFolderCodec creates a new in-memory FolderCodec.
 func NewFolderCodec() *FolderCodec {
+	return NewFolderCodecWithKV(nil)
+}
+
+// NewFolderCodecWithKV creates a FolderCodec that persists long-folder deterministic
+// hash mappings in Host KV so callbacks decode reliably across WASM instances/restarts.
+func NewFolderCodecWithKV(kv folderCodecKV) *FolderCodec {
 	return &FolderCodec{
 		toCode: make(map[string]string),
 		toName: make(map[string]string),
+		kv:     kv,
 	}
 }
 
@@ -83,15 +95,25 @@ func (fc *FolderCodec) Encode(folder string, maxCodeBytes int) string {
 		return encoded
 	}
 
-	fc.mu.Lock()
-	defer fc.mu.Unlock()
-	if code, ok := fc.toCode[trimmed]; ok && len(code) <= maxCodeBytes {
-		return code
+	// Deterministic short hash persisted in Host KV so any WASM instance can decode it.
+	sum := sha256.Sum256([]byte(trimmed))
+	hexLen := 8
+	if maxCodeBytes-1 < hexLen {
+		hexLen = maxCodeBytes - 1
 	}
-	seq := fc.counter.Add(1)
-	code := "f" + strconv.FormatUint(seq, 36)
+	if hexLen < 3 {
+		hexLen = 3
+	}
+	code := "h" + hex.EncodeToString(sum[:])[:hexLen]
+
+	fc.mu.Lock()
 	fc.toCode[trimmed] = code
 	fc.toName[code] = trimmed
+	fc.mu.Unlock()
+
+	if fc.kv != nil {
+		_ = fc.kv.PutFolderCode(context.Background(), code, trimmed)
+	}
 	return code
 }
 
@@ -109,6 +131,15 @@ func (fc *FolderCodec) Decode(code string) string {
 	if strings.HasPrefix(code, "b") {
 		if raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(code, "b")); err == nil && len(raw) > 0 {
 			return string(raw)
+		}
+	}
+	if fc.kv != nil && strings.HasPrefix(code, "h") {
+		if resolved, found, err := fc.kv.GetFolderCode(context.Background(), code); err == nil && found && resolved != "" {
+			fc.mu.Lock()
+			fc.toName[code] = resolved
+			fc.toCode[resolved] = code
+			fc.mu.Unlock()
+			return resolved
 		}
 	}
 	return code
@@ -194,6 +225,10 @@ func New(cfg Config) (*Bot, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	var fkv folderCodecKV
+	if kv, ok := cfg.Backend.(folderCodecKV); ok {
+		fkv = kv
+	}
 	return &Bot{
 		botToken:        strings.TrimSpace(cfg.BotToken),
 		mode:            mode,
@@ -205,7 +240,7 @@ func New(cfg Config) (*Bot, error) {
 		guideCooldown:   make(map[int64]time.Time),
 		telegram:        cfg.Telegram,
 		backend:         cfg.Backend,
-		folders:         NewFolderCodec(),
+		folders:         NewFolderCodecWithKV(fkv),
 		nowFunc:         nowFn,
 	}, nil
 }
@@ -323,12 +358,15 @@ func (b *Bot) HandleEvent(ctx context.Context, ev EventEnvelope) error {
 	}
 
 	var mailboxID int64
-	if ev.Type == EventMessageReceived && len(ev.Data) > 0 {
-		var tmp struct {
-			MailboxID int64 `json:"mailbox_id"`
+	switch ev.Type {
+	case EventMessageReceived, EventAuthLoginChallenge, EventAuthLoginFailedAnomaly:
+		if len(ev.Data) > 0 {
+			var tmp struct {
+				MailboxID int64 `json:"mailbox_id"`
+			}
+			_ = json.Unmarshal(ev.Data, &tmp)
+			mailboxID = tmp.MailboxID
 		}
-		_ = json.Unmarshal(ev.Data, &tmp)
-		mailboxID = tmp.MailboxID
 	}
 
 	dc, err := b.backend.GetDispatchContext(ctx, ev.Type, string(ev.TenantID), string(ev.UserID), mailboxID)
@@ -478,6 +516,18 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 	return firstErr
 }
 
+func matchesAccountTarget(bindingMailboxID int64, bindingEmail string, targetMailboxID int64, targetEmail string) bool {
+	if targetMailboxID > 0 && bindingMailboxID > 0 {
+		return bindingMailboxID == targetMailboxID
+	}
+	wantEmail := strings.TrimSpace(targetEmail)
+	gotEmail := strings.TrimSpace(bindingEmail)
+	if wantEmail != "" && gotEmail != "" {
+		return strings.EqualFold(gotEmail, wantEmail)
+	}
+	return false
+}
+
 func (b *Bot) handleLoginAnomaly(ctx context.Context, botToken string, ev EventEnvelope, dc DispatchContext) error {
 	var data LoginAnomalyData
 	if err := json.Unmarshal(ev.Data, &data); err != nil {
@@ -487,8 +537,13 @@ func (b *Bot) handleLoginAnomaly(ctx context.Context, botToken string, ev EventE
 		return nil
 	}
 
+	var matchedMailboxes []MailboxBinding
 	mutedChats := make(map[int64]bool)
 	for _, mb := range dc.MailboxBindings {
+		if !matchesAccountTarget(mb.MailboxID, mb.MailboxAddress, data.MailboxID, data.Email) {
+			continue
+		}
+		matchedMailboxes = append(matchedMailboxes, mb)
 		_, _, notifyLoginAlerts := b.mailboxNotificationPrefs(ctx, mb)
 		if !notifyLoginAlerts {
 			mutedChats[mb.TelegramChatID] = true
@@ -496,8 +551,8 @@ func (b *Bot) handleLoginAnomaly(ctx context.Context, botToken string, ev EventE
 	}
 
 	sentChats := make(map[int64]struct{})
-	sendToChat := func(chatID int64, locale string) {
-		if mutedChats[chatID] {
+	sendToChat := func(chatID int64, locale string, respectMute bool) {
+		if respectMute && mutedChats[chatID] {
 			return
 		}
 		if _, done := sentChats[chatID]; done {
@@ -505,32 +560,36 @@ func (b *Bot) handleLoginAnomaly(ctx context.Context, botToken string, ev EventE
 		}
 		sentChats[chatID] = struct{}{}
 		msg := msgBundle(locale)
-		text := fmt.Sprintf(
-			"<b>%s</b>\n%s: <code>%s</code>\n%s: <code>%s</code>\n%s: %s\n%s: %d\n%s: %s",
-			escHTML(msg.LoginAnomalyTitle),
-			escHTML(msg.LabelAccount), escHTML(data.Email),
-			escHTML(msg.LabelIP), escHTML(data.IP),
-			escHTML(msg.LabelLocation), escHTML(fallbackStr(data.Location, msg.UnknownValue)),
-			escHTML(msg.LabelAttempts), data.Attempts,
-			escHTML(msg.LabelReason), escHTML(data.Reason),
-		)
+		lines := []string{
+			fmt.Sprintf("<b>%s</b>", escHTML(msg.LoginAnomalyTitle)),
+			fmt.Sprintf("%s: <code>%s</code>", escHTML(msg.LabelAccount), escHTML(fallbackStr(data.Email, msg.UnknownValue))),
+			fmt.Sprintf("%s: <code>%s</code>", escHTML(msg.LabelIP), escHTML(fallbackStr(data.IP, msg.UnknownValue))),
+			fmt.Sprintf("%s: %s", escHTML(msg.LabelLocation), escHTML(fallbackStr(data.Location, msg.UnknownValue))),
+			fmt.Sprintf("%s: %d", escHTML(msg.LabelAttempts), data.Attempts),
+		}
+		if reason := strings.TrimSpace(data.Reason); reason != "" {
+			lines = append(lines, fmt.Sprintf("%s: %s", escHTML(msg.LabelReason), escHTML(reason)))
+		}
 		_ = b.telegram.SendMessage(ctx, botToken, SendMessageRequest{
 			ChatID:      chatID,
-			Text:        text,
+			Text:        strings.Join(lines, "\n"),
 			ParseMode:   parseModeHTML,
 			DisableLink: true,
 		})
 	}
 
 	for _, pb := range dc.PanelBindings {
-		sendToChat(pb.TelegramChatID, pb.Locale)
+		if !matchesAccountTarget(pb.MailboxID, pb.Email, data.MailboxID, data.Email) {
+			continue
+		}
+		sendToChat(pb.TelegramChatID, pb.Locale, true)
 	}
-	for _, mb := range dc.MailboxBindings {
-		sendToChat(mb.TelegramChatID, mb.Locale)
+	for _, mb := range matchedMailboxes {
+		sendToChat(mb.TelegramChatID, mb.Locale, true)
 	}
 	if dc.Tenant.NotifyAnomalousLogins {
 		for _, adminChatID := range dc.Tenant.AdminChatIDs {
-			sendToChat(adminChatID, "zh-CN")
+			sendToChat(adminChatID, "zh-CN", false)
 		}
 	}
 	return nil
@@ -544,11 +603,11 @@ func (b *Bot) handleLoginChallenge(ctx context.Context, botToken string, ev Even
 	if !dc.Tenant.Enabled {
 		return nil
 	}
-	if data.Token != "" {
+	if tok := data.EffectiveToken(); tok != "" {
 		if storer, ok := b.backend.(interface {
 			StoreApprovalToken(ctx context.Context, challengeID, token string) error
 		}); ok {
-			_ = storer.StoreApprovalToken(ctx, data.ChallengeID, data.Token)
+			_ = storer.StoreApprovalToken(ctx, data.ChallengeID, tok)
 		}
 	}
 
@@ -561,36 +620,64 @@ func (b *Bot) handleLoginChallenge(ctx context.Context, botToken string, ev Even
 		denyCB = denyCB[:maxCallbackDataBytes]
 	}
 
+	var matchedMailboxes []MailboxBinding
 	mutedChats := make(map[int64]bool)
 	for _, mb := range dc.MailboxBindings {
+		if !matchesAccountTarget(mb.MailboxID, mb.MailboxAddress, data.MailboxID, data.Email) {
+			continue
+		}
+		matchedMailboxes = append(matchedMailboxes, mb)
 		_, _, notifyLoginAlerts := b.mailboxNotificationPrefs(ctx, mb)
 		if !notifyLoginAlerts {
 			mutedChats[mb.TelegramChatID] = true
 		}
 	}
 
+	type recipient struct {
+		chatID int64
+		locale string
+	}
+	recipients := make([]recipient, 0)
+	for _, pb := range dc.PanelBindings {
+		if !matchesAccountTarget(pb.MailboxID, pb.Email, data.MailboxID, data.Email) {
+			continue
+		}
+		if !slices.Contains(pb.DelegatedScopes, "auth:challenge:respond") {
+			continue
+		}
+		recipients = append(recipients, recipient{chatID: pb.TelegramChatID, locale: pb.Locale})
+	}
+	for _, mb := range matchedMailboxes {
+		if !slices.Contains(mb.DelegatedScopes, "auth:challenge:respond") {
+			continue
+		}
+		recipients = append(recipients, recipient{chatID: mb.TelegramChatID, locale: mb.Locale})
+	}
+
 	var firstErr error
 	sentChats := make(map[int64]struct{})
-	for _, pb := range dc.PanelBindings {
-		if mutedChats[pb.TelegramChatID] {
+	for _, rcpt := range recipients {
+		if mutedChats[rcpt.chatID] {
 			continue
 		}
-		if _, done := sentChats[pb.TelegramChatID]; done {
+		if _, done := sentChats[rcpt.chatID]; done {
 			continue
 		}
-		sentChats[pb.TelegramChatID] = struct{}{}
-		msg := msgBundle(pb.Locale)
-		text := fmt.Sprintf(
-			"<b>%s</b>\n%s: <code>%s</code>\n%s: <code>%s</code>\n%s: %s\n%s: <i>%s</i>",
-			escHTML(msg.LoginChallengeTitle),
-			escHTML(msg.LabelAccount), escHTML(data.Email),
-			escHTML(msg.LabelIP), escHTML(data.IP),
-			escHTML(msg.LabelLocation), escHTML(fallbackStr(data.Location, msg.UnknownValue)),
-			escHTML(msg.LabelDevice), escHTML(fallbackStr(data.UserAgent, msg.UnknownValue)),
-		)
+		sentChats[rcpt.chatID] = struct{}{}
+		msg := msgBundle(rcpt.locale)
+		lines := []string{
+			fmt.Sprintf("<b>%s</b>", escHTML(msg.LoginChallengeTitle)),
+			fmt.Sprintf("%s: <code>%s</code>", escHTML(msg.LabelAccount), escHTML(fallbackStr(data.Email, msg.UnknownValue))),
+			fmt.Sprintf("%s: <code>%s</code>", escHTML(msg.LabelIP), escHTML(fallbackStr(data.EffectiveIP(), msg.UnknownValue))),
+			fmt.Sprintf("%s: %s", escHTML(msg.LabelLocation), escHTML(fallbackStr(data.Location, msg.UnknownValue))),
+			fmt.Sprintf("%s: <i>%s</i>", escHTML(msg.LabelDevice), escHTML(fallbackStr(data.UserAgent, msg.UnknownValue))),
+		}
+		if host := strings.TrimSpace(data.OriginHost); host != "" {
+			lines = append(lines, fmt.Sprintf("%s: <code>%s</code>", escHTML(msg.LabelDomain), escHTML(host)))
+		}
 		if err := b.telegram.SendMessage(ctx, botToken, SendMessageRequest{
-			ChatID:      pb.TelegramChatID,
-			Text:        text,
+			ChatID:      rcpt.chatID,
+			Text:        strings.Join(lines, "\n"),
 			ParseMode:   parseModeHTML,
 			DisableLink: true,
 			Buttons: [][]InlineButton{
@@ -606,6 +693,20 @@ func (b *Bot) handleLoginChallenge(ctx context.Context, botToken string, ev Even
 	return firstErr
 }
 
+func formatEvaluatorAlertFallback(title, alertKey, kind, state string) string {
+	lines := []string{fmt.Sprintf("<b>%s</b>", escHTML(title))}
+	if k := strings.TrimSpace(alertKey); k != "" {
+		lines = append(lines, fmt.Sprintf("Key: <code>%s</code>", escHTML(k)))
+	}
+	if kd := strings.TrimSpace(kind); kd != "" {
+		lines = append(lines, fmt.Sprintf("Kind: <code>%s</code>", escHTML(kd)))
+	}
+	if st := strings.TrimSpace(state); st != "" {
+		lines = append(lines, fmt.Sprintf("State: <code>%s</code>", escHTML(st)))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (b *Bot) handleTenantAdminAlert(ctx context.Context, botToken string, ev EventEnvelope, dc DispatchContext) error {
 	if !dc.Tenant.Enabled || !dc.Tenant.NotifyTenantAlerts {
 		return nil
@@ -619,26 +720,38 @@ func (b *Bot) handleTenantAdminAlert(ctx context.Context, botToken string, ev Ev
 			if err := json.Unmarshal(ev.Data, &d); err != nil {
 				return "", fmt.Errorf("decode %s: %w", ev.Type, err)
 			}
-			return fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: <code>%s</code>\n%s: %s",
-				escHTML(msg.TenantDNSAlert), escHTML(msg.LabelDomain), escHTML(d.Domain), escHTML(msg.LabelRecord), escHTML(d.RecordType), escHTML(msg.LabelError), escHTML(d.Error)), nil
+			if strings.TrimSpace(d.Domain) != "" || strings.TrimSpace(d.RecordType) != "" || strings.TrimSpace(d.Error) != "" {
+				return fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: <code>%s</code>\n%s: %s",
+					escHTML(msg.TenantDNSAlert),
+					escHTML(msg.LabelDomain), escHTML(fallbackStr(d.Domain, msg.UnknownValue)),
+					escHTML(msg.LabelRecord), escHTML(fallbackStr(d.RecordType, msg.UnknownValue)),
+					escHTML(msg.LabelError), escHTML(fallbackStr(d.Error, msg.UnknownValue))), nil
+			}
+			return formatEvaluatorAlertFallback(msg.TenantDNSAlert, d.AlertKey, d.Kind, d.State), nil
 		case EventQuotaWarning:
 			var d QuotaWarningData
 			if err := json.Unmarshal(ev.Data, &d); err != nil {
 				return "", fmt.Errorf("decode %s: %w", ev.Type, err)
 			}
-			out := fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: <b>%.1f%%</b>",
-				escHTML(msg.TenantQuotaAlert), escHTML(msg.LabelResource), escHTML(d.Resource), escHTML(msg.LabelUsage), d.UsedPercent)
-			if strings.TrimSpace(d.Detail) != "" {
-				out += "\n" + escHTML(strings.TrimSpace(d.Detail))
+			if strings.TrimSpace(d.Resource) != "" || d.UsedPercent > 0 || strings.TrimSpace(d.Detail) != "" {
+				out := fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: <b>%.1f%%</b>",
+					escHTML(msg.TenantQuotaAlert), escHTML(msg.LabelResource), escHTML(fallbackStr(d.Resource, msg.UnknownValue)), escHTML(msg.LabelUsage), d.UsedPercent)
+				if strings.TrimSpace(d.Detail) != "" {
+					out += "\n" + escHTML(strings.TrimSpace(d.Detail))
+				}
+				return out, nil
 			}
-			return out, nil
+			return formatEvaluatorAlertFallback(msg.TenantQuotaAlert, d.AlertKey, d.Kind, d.State), nil
 		case EventBounceRateHigh:
 			var d BounceRateHighData
 			if err := json.Unmarshal(ev.Data, &d); err != nil {
 				return "", fmt.Errorf("decode %s: %w", ev.Type, err)
 			}
-			return fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: <b>%.2f%%</b> (<i>%s</i>)",
-				escHTML(msg.TenantBounceAlert), escHTML(msg.LabelDomain), escHTML(d.Domain), escHTML(msg.LabelRate), d.BounceRate, escHTML(d.Window)), nil
+			if strings.TrimSpace(d.Domain) != "" || d.BounceRate > 0 || strings.TrimSpace(d.Window) != "" {
+				return fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: <b>%.2f%%</b> (<i>%s</i>)",
+					escHTML(msg.TenantBounceAlert), escHTML(msg.LabelDomain), escHTML(fallbackStr(d.Domain, msg.UnknownValue)), escHTML(msg.LabelRate), d.BounceRate, escHTML(fallbackStr(d.Window, msg.UnknownValue))), nil
+			}
+			return formatEvaluatorAlertFallback(msg.TenantBounceAlert, d.AlertKey, d.Kind, d.State), nil
 		}
 		return "", nil
 	}
@@ -701,8 +814,23 @@ func (b *Bot) handleBackupFailed(ctx context.Context, botToken string, ev EventE
 		}
 		sent[chatID] = struct{}{}
 		msg := msgBundle(locale)
+		target := strings.TrimSpace(data.Target)
+		if target == "" {
+			scope := strings.TrimSpace(data.Scope)
+			runUID := strings.TrimSpace(data.RunUID)
+			switch {
+			case scope != "" && runUID != "":
+				target = scope + " (" + runUID + ")"
+			case scope != "":
+				target = scope
+			case runUID != "":
+				target = runUID
+			default:
+				target = msg.UnknownValue
+			}
+		}
 		text := fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: %s",
-			escHTML(msg.PlatformBackupAlert), escHTML(msg.LabelTarget), escHTML(data.Target), escHTML(msg.LabelError), escHTML(data.Error))
+			escHTML(msg.PlatformBackupAlert), escHTML(msg.LabelTarget), escHTML(target), escHTML(msg.LabelError), escHTML(fallbackStr(data.Error, msg.UnknownValue)))
 		if err := b.telegram.SendMessage(ctx, botToken, SendMessageRequest{
 			ChatID:      chatID,
 			Text:        text,

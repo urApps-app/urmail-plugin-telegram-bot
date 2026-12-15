@@ -184,7 +184,12 @@ func onEvent() (rc int32) {
 }
 
 //go:wasmexport on_notify
-func onNotify() int32 {
+func onNotify() (rc int32) {
+	defer func() {
+		if r := recover(); r != nil {
+			rc = plugingo.OutputJSON(plugingo.StatusResponse{OK: false, Error: "panic"})
+		}
+	}()
 	var req struct {
 		Contract  string                   `json:"contract"`
 		ID        string                   `json:"id"`

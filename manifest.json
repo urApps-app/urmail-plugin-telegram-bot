@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "icon": "assets/icon.svg",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
@@ -17,7 +17,7 @@
     "host_api": "^1.0.0",
     "core_sdk": "^3.0.0",
     "urmail_version": ">=2.0.0 <3.0.0",
-    "tested_up_to": "2.4.0",
+    "tested_up_to": "2.9.1",
     "ui_contract": 2
   },
   "host_capabilities": [
@@ -103,16 +103,15 @@
         "id": "notification_preferences",
         "title": "Notification Preferences",
         "title_key": "plugin.telegram-bot.user_section.notifications",
-        "fields": ["notify_new_mail", "include_ai_summary", "notify_login_alerts", "notify_calendar_invitation", "notify_task_assigned", "notify_task_due", "notify_note_comment"],
-        "x-actions": [
-          {
-            "id": "generate_link_code",
-            "label": "Generate Link Code",
-            "label_key": "plugin.telegram.ui.generate_link_code",
-            "method": "POST",
-            "rpc_path": "/link-code",
-            "variant": "outline"
-          }
+        "fields": [
+          "notify_new_mail",
+          "include_ai_summary",
+          "notify_login_alerts",
+          "notify_calendar_invitation",
+          "notify_task_assigned",
+          "notify_task_due",
+          "notify_note_comment",
+          "notify_sync_alerts"
         ]
       }
     ],
@@ -158,6 +157,12 @@
         "title": "Forward new note comments",
         "title_key": "plugin.telegram.ui.pref_note_comment",
         "default": false
+      },
+      "notify_sync_alerts": {
+        "type": "boolean",
+        "title": "Forward calendar sync & scheduling alerts",
+        "title_key": "plugin.telegram.ui.pref_sync_alerts",
+        "default": false
       }
     }
   },
@@ -194,89 +199,119 @@
         "fields": ["ops_chat_ids", "admin_chat_ids"]
       }
     ],
-    "x-actions": [
-      {
-        "id": "test",
-        "label": "Test Connection",
-        "label_key": "plugin.telegram.action.test",
-        "variant": "outline"
-      }
-    ],
     "properties": {
       "bot_token": {
         "type": "string",
         "title": "Bot Token",
+        "title_key": "plugin.telegram-bot.config.bot_token.title",
         "description": "Single platform-wide Telegram Bot API token from @BotFather.",
+        "description_key": "plugin.telegram-bot.config.bot_token.description",
         "format": "password"
       },
       "bot_username": {
         "type": "string",
         "title": "Bot Username",
-        "description": "Telegram @username of the bot (auto-populated on connection test)."
+        "title_key": "plugin.telegram-bot.config.bot_username.title",
+        "description": "Telegram @username of the bot (auto-populated on connection test).",
+        "description_key": "plugin.telegram-bot.config.bot_username.description"
       },
       "mode": {
         "type": "string",
         "title": "Update Mode",
+        "title_key": "plugin.telegram-bot.config.mode.title",
+        "description": "Receive Telegram updates via Webhook push or long polling.",
+        "description_key": "plugin.telegram-bot.config.mode.description",
         "enum": ["webhook", "polling"],
+        "x-enum-label-keys": {
+          "webhook": "plugin.telegram-bot.config.mode.enum.webhook",
+          "polling": "plugin.telegram-bot.config.mode.enum.polling"
+        },
         "default": "webhook"
       },
       "webhook_url": {
         "type": "string",
         "title": "Webhook URL",
+        "title_key": "plugin.telegram-bot.config.webhook_url.title",
         "description": "Public HTTPS webhook endpoint. Leave empty to use https://<your-domain>/_plugin/telegram-bot/webhook (the secret path segment is added automatically). Click Test Connection after changing it.",
+        "description_key": "plugin.telegram-bot.config.webhook_url.description",
         "x-visible-when": { "field": "mode", "notEquals": "polling" }
       },
       "api_base_url": {
         "type": "string",
         "title": "Telegram API Base URL",
+        "title_key": "plugin.telegram-bot.config.api_base_url.title",
         "description": "Optional custom Telegram Bot API base URL or proxy.",
+        "description_key": "plugin.telegram-bot.config.api_base_url.description",
         "default": "https://api.telegram.org"
       },
       "mini_app_url": {
         "type": "string",
         "title": "Mini App URL",
-        "description": "Public HTTPS URL for the Telegram Mini App (defaults to https://<host>/_plugin/telegram-bot/app). Set the same URL in BotFather."
+        "title_key": "plugin.telegram-bot.config.mini_app_url.title",
+        "description": "Public HTTPS URL for the Telegram Mini App (defaults to https://<host>/_plugin/telegram-bot/app). Set the same URL in BotFather.",
+        "description_key": "plugin.telegram-bot.config.mini_app_url.description"
       },
       "ops_chat_ids": {
         "type": "array",
         "title": "Platform Ops Group Chat IDs",
+        "title_key": "plugin.telegram-bot.config.ops_chat_ids.title",
         "description": "Optional Telegram group chat IDs for platform ops alerts and /ops queries.",
+        "description_key": "plugin.telegram-bot.config.ops_chat_ids.description",
         "items": { "type": "integer" },
         "default": []
       },
       "admin_chat_ids": {
         "type": "array",
         "title": "Admin Group Chat IDs",
+        "title_key": "plugin.telegram-bot.config.admin_chat_ids.title",
         "description": "Optional Telegram group chat IDs for admin alerts (DNS errors, quota warnings, bounce rate spikes).",
+        "description_key": "plugin.telegram-bot.config.admin_chat_ids.description",
         "items": { "type": "integer" },
         "default": []
       },
       "content_policy": {
         "type": "string",
         "title": "Content Delivery Policy",
+        "title_key": "plugin.telegram-bot.config.content_policy.title",
         "description": "Controls how much email data may be transmitted through Telegram servers. Defaults to notify_only.",
+        "description_key": "plugin.telegram-bot.config.content_policy.description",
         "enum": [
           "notify_only",
           "summary",
           "full_body",
           "allow_send"
         ],
+        "x-enum-label-keys": {
+          "notify_only": "plugin.telegram-bot.config.content_policy.enum.notify_only",
+          "summary": "plugin.telegram-bot.config.content_policy.enum.summary",
+          "full_body": "plugin.telegram-bot.config.content_policy.enum.full_body",
+          "allow_send": "plugin.telegram-bot.config.content_policy.enum.allow_send"
+        },
         "default": "notify_only"
       },
       "default_filters": {
         "type": "object",
         "title": "Default Notification Filters",
+        "title_key": "plugin.telegram-bot.config.default_filters.title",
+        "description": "Default sender and folder filters for new email notifications.",
+        "description_key": "plugin.telegram-bot.config.default_filters.description",
         "additionalProperties": false,
         "properties": {
           "senders": {
             "type": "array",
             "title": "Allowed Senders or @Domains",
+            "title_key": "plugin.telegram-bot.config.default_filters.senders.title",
+            "description": "Optional sender address or @domain allowlist.",
+            "description_key": "plugin.telegram-bot.config.default_filters.senders.description",
             "items": { "type": "string" },
             "default": []
           },
           "folders": {
             "type": "array",
             "title": "Extra Monitored Folders",
+            "title_key": "plugin.telegram-bot.config.default_filters.folders.title",
+            "description": "Additional mailbox folders to monitor besides INBOX.",
+            "description_key": "plugin.telegram-bot.config.default_filters.folders.description",
             "items": { "type": "string" },
             "default": []
           }
@@ -285,11 +320,17 @@
       "notify_anomalous_logins": {
         "type": "boolean",
         "title": "Notify Anomalous Logins",
+        "title_key": "plugin.telegram-bot.config.notify_anomalous_logins.title",
+        "description": "Send notifications for anomalous login attempts and 2FA approval challenges.",
+        "description_key": "plugin.telegram-bot.config.notify_anomalous_logins.description",
         "default": true
       },
       "notify_alerts": {
         "type": "boolean",
         "title": "Notify Admin Alerts",
+        "title_key": "plugin.telegram-bot.config.notify_alerts.title",
+        "description": "Forward platform and domain health alerts to configured admin group chats.",
+        "description_key": "plugin.telegram-bot.config.notify_alerts.description",
         "default": true
       }
     }

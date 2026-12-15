@@ -150,8 +150,8 @@ func TestManifest(t *testing.T) {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
 	// The version is owned by manifest.json; web/package.json must follow it.
-	if manifest.Version == "" {
-		t.Errorf("manifest.version is empty")
+	if manifest.Version != "4.2.0" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.2.0")
 	}
 	pkgRaw, err := os.ReadFile(filepath.Join("web", "package.json"))
 	if err != nil {
@@ -181,11 +181,17 @@ func TestManifest(t *testing.T) {
 	if manifest.I18n.LocalesDir != "i18n" {
 		t.Errorf("manifest.i18n.locales_dir = %q, want %q", manifest.I18n.LocalesDir, "i18n")
 	}
+	if manifest.Compatibility.HostABI != "^3.0.0" {
+		t.Errorf("manifest.compatibility.host_abi = %q, want %q", manifest.Compatibility.HostABI, "^3.0.0")
+	}
+	if manifest.Compatibility.UrmailVersion != ">=2.0.0 <3.0.0" {
+		t.Errorf("manifest.compatibility.urmail_version = %q, want %q", manifest.Compatibility.UrmailVersion, ">=2.0.0 <3.0.0")
+	}
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.4.0" {
-		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.4.0")
+	if manifest.Compatibility.TestedUpTo != "2.9.1" {
+		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.9.1")
 	}
 	if manifest.Icon != "assets/icon.svg" {
 		t.Errorf("manifest.icon = %q, want %q", manifest.Icon, "assets/icon.svg")
@@ -318,32 +324,24 @@ func TestI18nConsistency(t *testing.T) {
 	}
 
 	requiredKeys := []string{
+		"plugin.telegram-bot.name",
+		"plugin.telegram-bot.description",
+		"plugin.telegram-bot.readme",
 		"plugin.telegram.action.test",
 		"plugin.telegram.action.test.failed",
 		"plugin.telegram.action.test.missing_token",
 		"plugin.telegram.action.test.ok",
 		"plugin.telegram.action.test.webhook_failed",
-		"plugin.telegram_bot.slot.app",
-		"plugin.telegram-bot.widget.title",
-		"plugin.telegram-bot.widget.hide_when_linked",
-		"plugin.telegram-bot.widget.badge.connected",
-		"plugin.telegram-bot.widget.badge.unlinked",
-		"plugin.telegram-bot.widget.badge.unconfigured",
-		"plugin.telegram-bot.widget.empty.title",
-		"plugin.telegram-bot.widget.empty.description",
-		"plugin.telegram-bot.widget.empty.unconfigured_title",
-		"plugin.telegram-bot.widget.empty.unconfigured_desc",
-		"plugin.telegram-bot.widget.empty.action",
-		"plugin.telegram-bot.widget.item.bot",
-		"plugin.telegram-bot.widget.item.bot_handle",
-		"plugin.telegram-bot.widget.item.bot_active",
-		"plugin.telegram-bot.widget.item.account",
-		"plugin.telegram-bot.widget.item.account_handle",
-		"plugin.telegram-bot.widget.item.account_chat_id",
-		"plugin.telegram-bot.widget.item.notifications",
-		"plugin.telegram-bot.widget.item.notifications_on",
-		"plugin.telegram-bot.widget.item.notifications_paused",
-		"plugin.telegram-bot.widget.action.manage",
+		"plugin.telegram.ui.pref_sync_alerts",
+		"state.loading",
+		"tg_app.bind_additional_title",
+		"tg_app.bind_token_title",
+		"tg_app.bind_token_desc",
+		"tg_app.bind_token_label",
+		"tg_app.bind_token_placeholder",
+		"tg_app.bind_token_security_note",
+		"tg_app.policy_restricted_title",
+		"tg_app.policy_restricted_desc",
 	}
 	for _, k := range requiredKeys {
 		if enMap[k] == "" {
@@ -351,6 +349,75 @@ func TestI18nConsistency(t *testing.T) {
 		}
 		if zhMap[k] == "" {
 			t.Errorf("%s: missing required key %q", zhPath, k)
+		}
+	}
+
+	// Verify all manifest config_schema and user_settings_schema i18n keys exist in both locales,
+	// and ensure removed actions (generate_link_code, duplicate root config_schema.x-actions) stay absent.
+	manifestRaw, err := os.ReadFile("manifest.json")
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+	var manifestDoc map[string]any
+	if err := json.Unmarshal(manifestRaw, &manifestDoc); err != nil {
+		t.Fatalf("parse manifest.json: %v", err)
+	}
+	if cfgSchema, ok := manifestDoc["config_schema"].(map[string]any); ok {
+		if _, hasRootActions := cfgSchema["x-actions"]; hasRootActions {
+			t.Errorf("manifest.json: config_schema must not declare duplicate root x-actions")
+		}
+	}
+	var collectSchemaKeys func(node any, path string)
+	collectSchemaKeys = func(node any, path string) {
+		switch v := node.(type) {
+		case map[string]any:
+			for _, field := range []string{"title_key", "description_key", "label_key"} {
+				if keyStr, ok := v[field].(string); ok && keyStr != "" {
+					if enMap[keyStr] == "" {
+						t.Errorf("%s: missing key %q referenced by %s.%s", enPath, keyStr, path, field)
+					}
+					if zhMap[keyStr] == "" {
+						t.Errorf("%s: missing key %q referenced by %s.%s", zhPath, keyStr, path, field)
+					}
+				}
+			}
+			if enumKeys, ok := v["x-enum-label-keys"].(map[string]any); ok {
+				for opt, rawKey := range enumKeys {
+					keyStr, _ := rawKey.(string)
+					if keyStr == "" || enMap[keyStr] == "" || zhMap[keyStr] == "" {
+						t.Errorf("missing enum label key %q for %s option %q", keyStr, path, opt)
+					}
+				}
+				if enums, ok := v["enum"].([]any); ok {
+					for _, e := range enums {
+						es, _ := e.(string)
+						if _, ok := enumKeys[es]; !ok {
+							t.Errorf("%s: enum value %q missing from x-enum-label-keys", path, es)
+						}
+					}
+				}
+			}
+			if idStr, ok := v["id"].(string); ok && idStr == "generate_link_code" {
+				t.Errorf("manifest.json: dead action generate_link_code must remain removed")
+			}
+			for k, child := range v {
+				collectSchemaKeys(child, path+"."+k)
+			}
+		case []any:
+			for _, child := range v {
+				collectSchemaKeys(child, path+"[]")
+			}
+		}
+	}
+	collectSchemaKeys(manifestDoc["config_schema"], "config_schema")
+	collectSchemaKeys(manifestDoc["user_settings_schema"], "user_settings_schema")
+	collectSchemaKeys(manifestDoc["actions"], "actions")
+
+	for _, deadPrefix := range []string{"plugin.telegram-bot.widget.", "plugin.telegram.slot.", "plugin.telegram_bot.slot.", "plugin.telegram-bot.command."} {
+		for k := range enMap {
+			if strings.HasPrefix(k, deadPrefix) {
+				t.Errorf("%s: dead key %q should be removed", enPath, k)
+			}
 		}
 	}
 }

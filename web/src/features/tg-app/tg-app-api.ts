@@ -294,10 +294,20 @@ async function tgFetch<T>(
     let message = code;
     try {
       const payload = (await res.json()) as {
-        error?: { code?: string; message?: string };
+        error?: string | { code?: string; message?: string };
+        code?: string;
+        message?: string;
       };
-      if (payload?.error?.code) code = payload.error.code;
-      if (payload?.error?.message) message = payload.error.message;
+      if (typeof payload?.error === "string" && payload.error.trim() !== "") {
+        code = payload.error.trim();
+        message = payload.message?.trim() || code;
+      } else if (payload?.error && typeof payload.error === "object") {
+        if (payload.error.code) code = payload.error.code;
+        if (payload.error.message) message = payload.error.message;
+      } else if (typeof payload?.code === "string" && payload.code.trim() !== "") {
+        code = payload.code.trim();
+        message = payload.message?.trim() || code;
+      }
     } catch {
       // ignore json parse error
     }
