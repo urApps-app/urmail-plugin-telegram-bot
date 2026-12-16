@@ -207,17 +207,118 @@ export interface TgContactItem {
   use_count: number;
 }
 
+export interface TgOpsFilesystem {
+  path: string;
+  total_bytes: number;
+  used_bytes: number;
+  available_bytes: number;
+  used_percent: number;
+}
+
+export interface TgOpsHostStatus {
+  available: boolean;
+  compose_mode?: boolean;
+  memory_total_bytes?: number;
+  memory_used_bytes?: number;
+  memory_used_percent?: number;
+  filesystems?: TgOpsFilesystem[];
+}
+
+export interface TgOpsConfigStatus {
+  available: boolean;
+  desired_generation?: string;
+  applied_generation?: string;
+  applied_at?: string;
+  ready?: boolean;
+  degraded?: boolean;
+  converged?: boolean;
+  step?: string;
+  error?: string;
+}
+
+export interface TgOpsReadiness {
+  evaluated?: boolean;
+  process_up?: boolean;
+  mail_ready?: boolean;
+  config_converged?: boolean;
+  generated_at?: string;
+  firing_alerts?: string[];
+}
+
+export interface TgOpsAlertItem {
+  alert_key: string;
+  kind: string;
+  state: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at?: string;
+}
+
+export interface TgOpsDomainItem {
+  fqdn: string;
+  status: string;
+  mode: string;
+  mailbox_count: number;
+  bytes_used: number;
+}
+
+export interface TgOpsBackupRun {
+  state: string;
+  offsite_state?: string;
+  scope?: string;
+  started_at: string;
+  finished_at?: string;
+  bytes: number;
+  duration_ms: number;
+  error?: string;
+}
+
+export interface TgOpsCertItem {
+  primary_domain: string;
+  usage: string;
+  source?: string;
+  status: string;
+  not_after?: string;
+  last_error?: string;
+}
+
+export interface TgOpsPluginItem {
+  id: string;
+  version: string;
+  enabled: boolean;
+  approved: boolean;
+}
+
+export interface TgOpsDeliveryError {
+  status: string;
+  recipient_domain: string;
+  dsn?: string;
+  occurred_at: string;
+}
+
 export interface TgOpsStatus {
   queue_depth: number;
   deferred_count: number;
+  queue?: {
+    available: boolean;
+    total?: number;
+    active?: number;
+    deferred?: number;
+    hold?: number;
+    truncated?: boolean;
+    oldest_age_seconds?: number;
+  };
   last_backup_status: string;
   last_backup_at?: string;
   last_backup_bytes?: number;
   last_backup_duration_ms?: number;
   last_backup_error?: string;
+  recent_backups?: TgOpsBackupRun[];
   service_health?: Record<string, string>;
   domains?: number;
+  domain_list?: TgOpsDomainItem[];
   mailboxes?: number;
+  mailboxes_total?: number;
   aliases?: number;
   admins?: number;
   tg_bindings?: number;
@@ -228,12 +329,27 @@ export interface TgOpsStatus {
     deferred: number;
     bounced: number;
   };
+  recent_delivery_errors?: TgOpsDeliveryError[];
   tls_certs?: {
     total: number;
     expiring_soon: number;
     error_count: number;
     next_expiry_at?: string;
+    items?: TgOpsCertItem[];
   };
+  host?: TgOpsHostStatus;
+  config_status?: TgOpsConfigStatus;
+  readiness?: TgOpsReadiness;
+  alerts?: {
+    firing_count: number;
+    items: TgOpsAlertItem[];
+  };
+  plugins?: {
+    total: number;
+    enabled: number;
+    items: TgOpsPluginItem[];
+  };
+  safe_mode?: boolean;
   outbox_pending?: number;
   outbox_failed?: number;
   checked_at?: string;

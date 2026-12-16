@@ -93,7 +93,11 @@ export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 1024)
     return `${Math.max(0, Math.round(bytes || 0))} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return `${(bytes / (1024 * 1024 * 1024 * 1024)).toFixed(2)} TB`;
 }
 
 export function getFolderUnread(folder: TgFolder): number {
@@ -217,6 +221,24 @@ export function localizeFolderName(
 const metaRefreshRe =
   /<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi;
 
+// imageProxyRelSrcRe matches root-relative core image-proxy src attributes so
+// opaque-origin sandboxed srcdoc iframes (notably WKWebView / Telegram macOS
+// and iOS) always resolve them against the host origin rather than about:srcdoc.
+const imageProxyRelSrcRe =
+  /(\bsrc\s*=\s*["'])\/api\/v1\/mailbox\/images\/proxy(\?[^"']*)?(["'])/gi;
+
+function resolveHostOrigin(): string {
+  try {
+    if (typeof window !== "undefined" && window.location?.href) {
+      const origin = new URL(window.location.href).origin;
+      if (origin && origin !== "null") return origin;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return "";
+}
+
 export function buildSandboxedEmailSrcDoc(
   htmlFragment: string,
   opts: {
@@ -225,8 +247,13 @@ export function buildSandboxedEmailSrcDoc(
     bgColor?: string;
     textColor?: string;
     linkColor?: string;
+    hostOrigin?: string;
   },
 ): string {
+  const hostOrigin = (opts.hostOrigin ?? resolveHostOrigin()).replace(
+    /\/+$/,
+    "",
+  );
   const imgSrc = opts.allowRemoteImages ? "'self' https: http: data:" : "data:";
   const csp = [
     "default-src 'none'",
@@ -245,6 +272,14 @@ export function buildSandboxedEmailSrcDoc(
   const bg = opts.bgColor || (opts.dark ? "#17212b" : "#ffffff");
   const fg = opts.textColor || (opts.dark ? "#e8eef5" : "#18181b");
   const link = opts.linkColor || (opts.dark ? "#6ab2f2" : "#2563eb");
+
+  let safeFragment = htmlFragment.replace(metaRefreshRe, "");
+  if (opts.allowRemoteImages && hostOrigin) {
+    safeFragment = safeFragment.replace(
+      imageProxyRelSrcRe,
+      `$1${hostOrigin}/api/v1/mailbox/images/proxy$2$3`,
+    );
+  }
 
   // Note: many marketing HTML emails specify explicit light backgrounds with dark text;
   // in dark mode we keep a gentle readable surface while letting transparent emails blend in.
@@ -294,6 +329,6 @@ export function buildSandboxedEmailSrcDoc(
   }
 </style>
 </head>
-<body><div class="urmail-email-wrap">${htmlFragment.replace(metaRefreshRe, "")}</div></body>
+<body><div class="urmail-email-wrap">${safeFragment}</div></body>
 </html>`;
 }
