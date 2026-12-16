@@ -1293,6 +1293,9 @@ func (b *Bot) renderInboxCard(ctx context.Context, botToken string, chatID, edit
 		if errors.Is(err, ErrNotBound) {
 			return b.sendBindRequired(ctx, botToken, chatID, msg)
 		}
+		if errors.Is(err, ErrScopeNotDelegated) {
+			return b.replyOrEdit(ctx, botToken, chatID, editMsgID, msg.ScopeRebindRequired, nil)
+		}
 		return b.replyOrEdit(ctx, botToken, chatID, editMsgID, fmt.Sprintf(msg.ReadFailed, err.Error()), nil)
 	}
 	boxes, _ := b.backend.ListMailboxes(ctx, chatID)
@@ -1917,6 +1920,8 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			switch {
 			case errors.Is(err, ErrNotBound):
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
+			case errors.Is(err, ErrScopeNotDelegated):
+				return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
 			case errors.Is(err, ErrPolicyDenied):
 				return b.reply(ctx, botToken, chatID, msg.AISummaryDisabled)
 			case errors.Is(err, ErrQuotaExceeded):
@@ -1937,6 +1942,9 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		if err != nil {
 			if errors.Is(err, ErrNotBound) {
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
+			}
+			if errors.Is(err, ErrScopeNotDelegated) {
+				return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
 			}
 			if errors.Is(err, ErrPolicyDenied) {
 				return b.reply(ctx, botToken, chatID, msg.ReadDisabled)
@@ -1973,6 +1981,10 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			if errors.Is(err, ErrNotBound) {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
+			}
+			if errors.Is(err, ErrScopeNotDelegated) {
+				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ScopeRebindRequired)
+				return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
 			}
 			if errors.Is(err, ErrPolicyDenied) {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.SendDisabled)
@@ -2045,6 +2057,10 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			if errors.Is(err, ErrNotBound) {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
+			}
+			if errors.Is(err, ErrScopeNotDelegated) || errors.Is(err, ErrPolicyDenied) {
+				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ScopeRebindRequired)
+				return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
 			}
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.ActionFailed, err.Error()))
 		}
@@ -2554,6 +2570,10 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.BindRequired)
 				return b.sendBindRequired(ctx, botToken, chatID, entryMsg)
 			}
+			if errors.Is(err, ErrScopeNotDelegated) || errors.Is(err, ErrPolicyDenied) {
+				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ScopeRebindRequired)
+				return b.reply(ctx, botToken, chatID, entryMsg.ScopeRebindRequired)
+			}
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(entryMsg.ActionFailed, err.Error()))
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ActionSpam)
@@ -2599,6 +2619,10 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 			_ = b.backend.DeleteSession(ctx, chatID)
 		}
 		if err != nil {
+			if errors.Is(err, ErrScopeNotDelegated) {
+				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ScopeRebindRequired)
+				return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.ScopeRebindRequired, nil)
+			}
 			if errors.Is(err, ErrPolicyDenied) {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.SendDisabled)
 				return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.SendDisabled, nil)

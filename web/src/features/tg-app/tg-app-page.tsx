@@ -45,6 +45,7 @@ import {
   TgMailboxPreferences,
   TgMessageDetail,
   TgMessageItem,
+  tgEffectiveBindingPolicy,
   tgPolicyAllows,
   updateTgBinding,
   updateTgMailboxPreferences,
@@ -395,7 +396,12 @@ export function TgAppPage() {
         if (
           tabParam === "compose" &&
           list.length > 0 &&
-          tgPolicyAllows(resolvedPolicy, "send")
+          list.some((b) =>
+            tgPolicyAllows(
+              tgEffectiveBindingPolicy(b.content_policy, resolvedPolicy),
+              "send",
+            ),
+          )
         ) {
           setActiveTab("compose");
         } else if (tabParam === "ops" && isOps) {
@@ -752,7 +758,7 @@ export function TgAppPage() {
         mailboxId && mailboxId > 0
           ? bindings.find((x) => x.mailbox_id === mailboxId)
           : undefined;
-      return b?.content_policy ?? contentPolicy;
+      return tgEffectiveBindingPolicy(b?.content_policy, contentPolicy);
     },
     [bindings, contentPolicy],
   );
@@ -762,7 +768,7 @@ export function TgAppPage() {
   // Compose stays reachable when any bound mailbox allows sending;
   // TgComposeView enforces the policy of the mailbox selected in the composer.
   const canSendMail = bindings.some((b) =>
-    tgPolicyAllows(b.content_policy ?? contentPolicy, "send"),
+    tgPolicyAllows(tgEffectiveBindingPolicy(b.content_policy, contentPolicy), "send"),
   );
 
   const handleSummarize = async () => {

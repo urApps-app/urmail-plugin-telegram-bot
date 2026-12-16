@@ -917,6 +917,9 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		if r := requireScope(ScopeMailSend); r != nil {
 			return *r
 		}
+		if !effectivePolicy.AllowsSend() {
+			return jsonResp(403, map[string]string{"error": "POLICY_DENIED"})
+		}
 		var payload map[string]any
 		if err := decodeJSONBody(req.BodyB64, &payload); err != nil {
 			return jsonResp(400, map[string]string{"error": "INVALID_PARAMS"})
@@ -1185,6 +1188,8 @@ func mapBackendError(err error) PluginHTTPResponse {
 	switch {
 	case errors.Is(err, ErrNotBound):
 		return jsonResp(404, map[string]string{"error": "BINDING_NOT_FOUND"})
+	case errors.Is(err, ErrScopeNotDelegated):
+		return jsonResp(403, map[string]string{"error": "SCOPE_NOT_DELEGATED"})
 	case errors.Is(err, ErrPolicyDenied):
 		return jsonResp(403, map[string]string{"error": "POLICY_DENIED"})
 	case errors.Is(err, ErrUnauthorizedOps):

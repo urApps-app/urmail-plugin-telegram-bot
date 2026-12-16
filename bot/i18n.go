@@ -32,6 +32,7 @@ type i18nBundle struct {
 	ReadDisabled          string
 	ReadFailed            string
 	SendDisabled          string
+	ScopeRebindRequired   string
 	BtnAISummary          string
 	BtnRead               string
 	BtnReply              string
@@ -185,6 +186,7 @@ var bundleZH = i18nBundle{
 	ReadDisabled:         "当前安全策略不允许在 Telegram 中查看邮件正文（需要 full_body 或 allow_send），可通过 Mini App 安全查看。",
 	ReadFailed:           "读取邮件失败：%s",
 	SendDisabled:         "当前安全策略不允许在 Telegram 对话中发送邮件（需要 allow_send），可通过 Mini App 发送。",
+	ScopeRebindRequired:  "当前邮箱绑定缺少邮件修改权限（旧版绑定）。请在网页端「工作台设置 → 已连接应用 → Telegram Bot」重新绑定邮箱以授予完整权限。",
 	BtnAISummary:         "🤖 摘要",
 	BtnRead:              "📖 查看正文",
 	BtnReply:             "↩️ 回复",
@@ -368,6 +370,7 @@ var bundleEN = i18nBundle{
 	ReadDisabled:         "Blocked by security policy: reading body in chat requires full_body or allow_send. Open in Mini App instead.",
 	ReadFailed:           "Failed to read message: %s",
 	SendDisabled:         "Blocked by security policy: sending in chat requires allow_send. Open in Mini App instead.",
+	ScopeRebindRequired:  "This mailbox binding lacks mail modification permission (older binding). Please re-bind your mailbox in urMail Settings → Connected Apps → Telegram Bot.",
 	BtnAISummary:         "🤖 Summary",
 	BtnRead:              "📖 Read",
 	BtnReply:             "↩️ Reply",

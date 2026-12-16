@@ -2,6 +2,8 @@
   "error.AI_QUOTA_EXCEEDED": "今日 AI 配额已用完。",
   "error.BINDING_NOT_FOUND": "未找到该邮箱的 Telegram 绑定。",
   "error.BIND_TOKEN_INVALID": "绑定令牌无效或已过期。",
+  "error.POLICY_DENIED": "当前内容策略不允许执行此操作。",
+  "error.SCOPE_NOT_DELEGATED": "当前邮箱绑定缺少邮件修改或操作权限（旧版绑定），请在设置中重新绑定邮箱以授予完整权限。",
   "error.UNAUTHORIZED_OPS": "无权执行此操作。",
   "plugin.telegram-bot.config.admin_chat_ids.description": "接收管理员告警（DNS 异常、配额预警、退信率飙升）的 Telegram 群组 ID 列表。",
   "plugin.telegram-bot.config.admin_chat_ids.title": "管理员群组 Chat ID",

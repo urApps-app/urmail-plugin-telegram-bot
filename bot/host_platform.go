@@ -1039,7 +1039,7 @@ func (b *HostAPIBackend) requireMailboxBindingScope(ctx context.Context, chatID,
 		}
 		for _, scope := range requiredScope {
 			if !HasDelegatedScope(mb.DelegatedScopes, scope) {
-				return ErrPolicyDenied
+				return ErrScopeNotDelegated
 			}
 		}
 		return nil
@@ -1221,7 +1221,8 @@ func (b *HostAPIBackend) GetOpsStatus(ctx context.Context, chatID int64) (OpsSta
 	// Platform ops status carries the service credentials' view of the
 	// deployment; a chat that is not on the ops allow-list must never see it,
 	// regardless of what the backend endpoint returns (F-9b4a26cff4).
-	if cfg, err := b.LoadCachedConfig(ctx); err == nil && !containsInt64(cfg.OpsChatIDs, chatID) {
+	cfg, err := b.LoadCachedConfig(ctx)
+	if err != nil || !containsInt64(cfg.OpsChatIDs, chatID) {
 		return OpsStatus{}, ErrUnauthorizedOps
 	}
 	m, err := b.GetOpsStatusMap(ctx)

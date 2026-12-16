@@ -32,6 +32,7 @@ import {
   TgMailboxBinding,
   TgContentPolicy,
   TgSendAttachment,
+  tgEffectiveBindingPolicy,
   tgPolicyAllows,
 } from "./tg-app-api";
 import { formatFileSize } from "./tg-app-utils";
@@ -330,7 +331,7 @@ export function TgComposeView({
     const composeBinding = bindings.find((b) => b.mailbox_id === mailboxId);
     if (
       !tgPolicyAllows(
-        composeBinding?.content_policy ?? tenantPolicy,
+        tgEffectiveBindingPolicy(composeBinding?.content_policy, tenantPolicy),
         "send",
       )
     ) {

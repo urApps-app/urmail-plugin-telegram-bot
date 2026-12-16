@@ -7,6 +7,42 @@ export type TgContentPolicy =
 
 export type TgPolicyOp = "action" | "summarize" | "read" | "send";
 
+const TG_POLICY_PERMISSIVENESS: Record<TgContentPolicy, number> = {
+  notify_only: 0,
+  summary: 1,
+  full_body: 2,
+  allow_send: 3,
+};
+
+function normalizeTgPolicy(
+  policy: TgContentPolicy | string | undefined,
+): TgContentPolicy | undefined {
+  const trimmed = policy?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed in TG_POLICY_PERMISSIVENESS) {
+    return trimmed as TgContentPolicy;
+  }
+  return "notify_only";
+}
+
+/**
+ * Mirror backend EffectiveBindingPolicy: resolve a per-binding policy against
+ * the tenant/plugin-level policy so the stricter of the two wins
+ * (`notify_only < summary < full_body < allow_send`).
+ */
+export function tgEffectiveBindingPolicy(
+  linkPolicy: TgContentPolicy | string | undefined,
+  tenantPolicy: TgContentPolicy | string | undefined,
+): TgContentPolicy | undefined {
+  const tp = normalizeTgPolicy(tenantPolicy);
+  const bp = normalizeTgPolicy(linkPolicy);
+  if (!bp) return tp;
+  if (!tp) return bp;
+  return TG_POLICY_PERMISSIVENESS[bp] <= TG_POLICY_PERMISSIVENESS[tp]
+    ? bp
+    : tp;
+}
+
 export function tgPolicyAllows(
   policy: TgContentPolicy | string | undefined,
   op: TgPolicyOp,

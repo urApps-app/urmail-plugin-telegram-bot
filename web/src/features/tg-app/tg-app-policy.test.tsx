@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tgPolicyAllows } from "./tg-app-api";
+import { tgEffectiveBindingPolicy, tgPolicyAllows } from "./tg-app-api";
 
 describe("tgPolicyAllows", () => {
   it("enforces admin content_policy levels", () => {
@@ -22,5 +22,19 @@ describe("tgPolicyAllows", () => {
     expect(tgPolicyAllows("allow_send", "summarize")).toBe(true);
     expect(tgPolicyAllows("allow_send", "read")).toBe(true);
     expect(tgPolicyAllows("allow_send", "send")).toBe(true);
+  });
+});
+
+describe("tgEffectiveBindingPolicy", () => {
+  it("takes the stricter of binding and tenant policies", () => {
+    expect(tgEffectiveBindingPolicy(undefined, "full_body")).toBe("full_body");
+    expect(tgEffectiveBindingPolicy("", "notify_only")).toBe("notify_only");
+    expect(tgEffectiveBindingPolicy("allow_send", "full_body")).toBe("full_body");
+    expect(tgEffectiveBindingPolicy("notify_only", "allow_send")).toBe("notify_only");
+    expect(tgEffectiveBindingPolicy("summary", "summary")).toBe("summary");
+    expect(tgEffectiveBindingPolicy("allow_send", "summary")).toBe("summary");
+    expect(tgEffectiveBindingPolicy("bogus", "summary")).toBe("notify_only");
+    expect(tgEffectiveBindingPolicy("allow_send", "bogus")).toBe("notify_only");
+    expect(tgEffectiveBindingPolicy(undefined, undefined)).toBeUndefined();
   });
 });

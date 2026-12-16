@@ -2,6 +2,8 @@
   "error.AI_QUOTA_EXCEEDED": "Daily AI quota has been exceeded.",
   "error.BINDING_NOT_FOUND": "No Telegram binding was found for this mailbox.",
   "error.BIND_TOKEN_INVALID": "The bind token is invalid or has expired.",
+  "error.POLICY_DENIED": "This operation is not allowed by the current content policy.",
+  "error.SCOPE_NOT_DELEGATED": "This mailbox binding is missing the required mail modification permission (older binding). Please re-bind your mailbox in Settings to grant updated permissions.",
   "error.UNAUTHORIZED_OPS": "You are not allowed to perform this operation.",
   "plugin.telegram-bot.config.admin_chat_ids.description": "Optional Telegram group chat IDs for admin alerts (DNS errors, quota warnings, bounce rate spikes).",
   "plugin.telegram-bot.config.admin_chat_ids.title": "Admin Group Chat IDs",

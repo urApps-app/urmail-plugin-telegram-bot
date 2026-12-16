@@ -60,6 +60,113 @@ func TestGetOpsStatusRejectsNonOpsChatOnBackendSuccess(t *testing.T) {
 	}
 }
 
+func TestGetOpsStatusFailsClosedOnConfigLoadError(t *testing.T) {
+	ctx := context.Background()
+	plat := newMockHostPlatform()
+	var opsCalls int
+	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		if req.Path == "/api/plugin/v1/self/config" {
+			return bot.HostAPICallResponse{Status: 500, BodyB64: b64JSON(map[string]any{"error": "config unavailable"})}, nil
+		}
+		if strings.Contains(req.Path, "/ops/") {
+			opsCalls++
+		}
+		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"queue_depth": 3})}, nil
+	}
+	backend := bot.NewHostAPIBackend(plat)
+
+	if _, err := backend.GetOpsStatus(ctx, 9902); !errors.Is(err, bot.ErrUnauthorizedOps) {
+		t.Fatalf("GetOpsStatus must fail closed with ErrUnauthorizedOps when LoadCachedConfig fails, got %v", err)
+	}
+	if opsCalls != 0 {
+		t.Fatalf("GetOpsStatus must not reach ops endpoint when config load fails, opsCalls=%d", opsCalls)
+	}
+}
+
+func TestMiniAppSendEnforcesEffectivePolicy(t *testing.T) {
+	// Link has mail:send scope, but effective policy is full_body (no send):
+	// POST /app/api/mailboxes/42/send must return 403 POLICY_DENIED before
+	// touching the mail API.
+	link := mailboxLinkFixture(941, 42, 1001, true, nil)
+	link["delegated_scopes"] = []string{"mail:read", "mail:send", "mail:write"}
+	link["content_policy"] = "full_body"
+	app, _, token, calls := newMiniAppMailPolicyApp(t, link)
+
+	resp := app.HandleHTTP(context.Background(), bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/app/api/mailboxes/42/send",
+		Query:   token,
+		BodyB64: b64JSON(map[string]any{"to": []string{"bob@example.com"}, "subject": "hi", "text_body": "hello"}),
+	})
+	raw, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
+	if resp.Status != 403 || !strings.Contains(string(raw), "POLICY_DENIED") {
+		t.Fatalf("send under full_body policy = (%d, %s), want (403, POLICY_DENIED)", resp.Status, string(raw))
+	}
+	if *calls != 0 {
+		t.Fatalf("policy-denied send reached the mail API %d times", *calls)
+	}
+
+	// Same check when link says allow_send but tenant policy caps it to full_body.
+	link2 := mailboxLinkFixture(942, 42, 1001, true, nil)
+	link2["delegated_scopes"] = []string{"mail:read", "mail:send", "mail:write"}
+	link2["content_policy"] = "allow_send"
+	app2, _, token2, calls2 := newMiniAppMailPolicyApp(t, link2)
+	cfgCap, _ := json.Marshal(map[string]any{"bot_token": routesTestToken, "bot_username": "urmail_test_bot", "content_policy": "full_body"})
+	if err := app2.OnConfigChanged(context.Background(), cfgCap); err != nil {
+		t.Fatal(err)
+	}
+	resp2 := app2.HandleHTTP(context.Background(), bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/app/api/mailboxes/42/send",
+		Query:   token2,
+		BodyB64: b64JSON(map[string]any{"to": []string{"bob@example.com"}, "subject": "hi", "text_body": "hello"}),
+	})
+	raw2, _ := base64.StdEncoding.DecodeString(resp2.BodyB64)
+	if resp2.Status != 403 || !strings.Contains(string(raw2), "POLICY_DENIED") {
+		t.Fatalf("send capped by tenant full_body policy = (%d, %s), want (403, POLICY_DENIED)", resp2.Status, string(raw2))
+	}
+	if *calls2 != 0 {
+		t.Fatalf("tenant-capped send reached the mail API %d times", *calls2)
+	}
+
+	// When both link and tenant allow_send, POST /send succeeds.
+	link3 := mailboxLinkFixture(943, 42, 1001, true, nil)
+	link3["delegated_scopes"] = []string{"mail:read", "mail:send", "mail:write"}
+	link3["content_policy"] = "allow_send"
+	app3, _, token3, calls3 := newMiniAppMailPolicyApp(t, link3)
+	resp3 := app3.HandleHTTP(context.Background(), bot.PluginHTTPRequest{
+		Method:  "POST",
+		Path:    "/app/api/mailboxes/42/send",
+		Query:   token3,
+		BodyB64: b64JSON(map[string]any{"to": []string{"bob@example.com"}, "subject": "hi", "text_body": "hello"}),
+	})
+	if resp3.Status != 200 {
+		raw3, _ := base64.StdEncoding.DecodeString(resp3.BodyB64)
+		t.Fatalf("send under allow_send policy = (%d, %s), want 200", resp3.Status, string(raw3))
+	}
+	if *calls3 == 0 {
+		t.Fatal("allowed send never reached the mail API")
+	}
+}
+
+func TestMailActionMissingWriteScopeReturnsRebindHint(t *testing.T) {
+	ctx := context.Background()
+	link := mailboxLinkFixture(951, 42, 1001, true, nil)
+	link["delegated_scopes"] = []string{"mail:read", "mail:send"} // pre-v4.3.0 binding without mail:write
+	plat := newMockHostPlatform()
+	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		if req.Method == "GET" && strings.HasPrefix(req.Path, "/api/plugin/v1/links") {
+			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"links": []map[string]any{link}})}, nil
+		}
+		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
+	}
+	backend := bot.NewHostAPIBackend(plat)
+	err := backend.MailAction(ctx, "read", bot.MailRef{TelegramChatID: 1001, MailboxID: 42, Folder: "INBOX", UID: 7})
+	if !errors.Is(err, bot.ErrScopeNotDelegated) {
+		t.Fatalf("MailAction without mail:write = %v, want ErrScopeNotDelegated", err)
+	}
+}
+
 func TestMiniAppAuthBodySizeCapped(t *testing.T) {
 	app, _ := newRoutesTestApp(t, nil)
 	big := strings.Repeat("A", 96*1024)

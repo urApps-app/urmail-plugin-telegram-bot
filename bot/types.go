@@ -144,11 +144,12 @@ const (
 )
 
 var (
-	ErrNotBound        = errors.New("telegram-bot: mailbox not bound")
-	ErrPolicyDenied    = errors.New("telegram-bot: blocked by tenant content policy")
-	ErrUnauthorizedOps = errors.New("telegram-bot: unauthorized ops query")
-	ErrInvalidConfig   = errors.New("telegram-bot: invalid configuration")
-	ErrQuotaExceeded   = errors.New("telegram-bot: ai quota exceeded")
+	ErrNotBound          = errors.New("telegram-bot: mailbox not bound")
+	ErrPolicyDenied      = errors.New("telegram-bot: blocked by tenant content policy")
+	ErrScopeNotDelegated = errors.New("telegram-bot: required scope not delegated")
+	ErrUnauthorizedOps   = errors.New("telegram-bot: unauthorized ops query")
+	ErrInvalidConfig     = errors.New("telegram-bot: invalid configuration")
+	ErrQuotaExceeded     = errors.New("telegram-bot: ai quota exceeded")
 )
 
 // RuntimeConfig holds the platform-wide Telegram Bot configuration fetched from urmaild.
