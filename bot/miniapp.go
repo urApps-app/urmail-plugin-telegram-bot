@@ -679,6 +679,9 @@ func (h *MiniAppHandler) handleUpdateBinding(ctx context.Context, req PluginHTTP
 		return mapBackendError(err)
 	}
 	for _, link := range links {
+		if link.RevokedAt != nil {
+			continue
+		}
 		if link.MailboxID == mbID {
 			patch := map[string]any{}
 			if body.IsDefault != nil {
@@ -704,6 +707,9 @@ func (h *MiniAppHandler) handleUpdateBinding(ctx context.Context, req PluginHTTP
 			updated, err := h.backend.PatchLink(ctx, link.ID, patch)
 			if err != nil {
 				return mapBackendError(err)
+			}
+			if updated.RevokedAt != nil {
+				return jsonResp(404, map[string]string{"error": "BINDING_NOT_FOUND"})
 			}
 			mb := linkToMailboxBinding(updated)
 			policy := h.backend.GetSelfContentPolicy(ctx)
@@ -751,12 +757,17 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 	}
 	var activeLink *HostAccountLink
 	for i := range links {
+		// Never treat a revoked link as an active binding, even if a host list
+		// response returns one with revoked_at set.
+		if links[i].RevokedAt != nil {
+			continue
+		}
 		if links[i].MailboxID == mbID {
 			activeLink = &links[i]
 			break
 		}
 	}
-	if activeLink == nil {
+	if activeLink == nil || activeLink.RevokedAt != nil {
 		return jsonResp(404, map[string]string{"error": "BINDING_NOT_FOUND"})
 	}
 

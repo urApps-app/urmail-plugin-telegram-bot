@@ -30,10 +30,12 @@ import (
 )
 
 const (
-	maxCallbackDataBytes    = 64
-	parseModeHTML           = "HTML"
-	nonCommandGuideCooldown = 60 * time.Second
-	confirmActionTTL        = 2 * time.Minute
+	maxCallbackDataBytes       = 64
+	parseModeHTML              = "HTML"
+	nonCommandGuideCooldown    = 60 * time.Second
+	confirmActionTTL           = 2 * time.Minute
+	loginChallengeRespondScope = "auth:challenge:respond"
+	pendingMFAChallengeTTL     = 10 * time.Minute
 )
 
 func escHTML(s string) string {
@@ -169,19 +171,37 @@ type pendingBindEntry struct {
 }
 
 type pendingConfirmEntry struct {
-	Kind         string           `json:"kind"` // "unbind", "spam", "mfa_approve", "send"
-	ChatID       int64            `json:"chat_id"`
-	TGUserID     int64            `json:"tg_user_id"`
-	Locale       string           `json:"locale"`
-	ExpiresAt    time.Time        `json:"expires_at"`
-	UnbindTarget string           `json:"unbind_target,omitempty"`
-	UnbindCount  int              `json:"unbind_count,omitempty"`
-	MailRef      *MailRef         `json:"mail_ref,omitempty"`
-	OrigText     string           `json:"orig_text,omitempty"`
-	ChallengeID  string           `json:"challenge_id,omitempty"`
-	SendReq      *SendMailRequest `json:"send_req,omitempty"`
-	FromAddress  string           `json:"from_address,omitempty"`
-	IsReply      bool             `json:"is_reply,omitempty"`
+	Kind         string    `json:"kind"` // "unbind", "spam", "mfa_approve", "send"
+	ChatID       int64     `json:"chat_id"`
+	TGUserID     int64     `json:"tg_user_id"`
+	Locale       string    `json:"locale"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	UnbindTarget string    `json:"unbind_target,omitempty"`
+	UnbindCount  int       `json:"unbind_count,omitempty"`
+	MailRef      *MailRef  `json:"mail_ref,omitempty"`
+	OrigText     string    `json:"orig_text,omitempty"`
+	ChallengeID  string    `json:"challenge_id,omitempty"`
+	// The challenged mailbox/account and the delegated scope required to
+	// respond are captured with the pending approval so the responder binding
+	// can be re-verified when the user confirms.
+	ChallengeMailboxID int64            `json:"challenge_mailbox_id,omitempty"`
+	ChallengeEmail     string           `json:"challenge_email,omitempty"`
+	ChallengeScope     string           `json:"challenge_scope,omitempty"`
+	ChallengeExpiresAt time.Time        `json:"challenge_expires_at,omitempty"`
+	SendReq            *SendMailRequest `json:"send_req,omitempty"`
+	FromAddress        string           `json:"from_address,omitempty"`
+	IsReply            bool             `json:"is_reply,omitempty"`
+}
+
+// pendingMFAChallenge records which account a login-challenge message belongs
+// to, so approve/deny callbacks can re-check that the clicking chat is still
+// an actively bound delegated responder for that account.
+type pendingMFAChallenge struct {
+	ChallengeID   string    `json:"challenge_id"`
+	MailboxID     int64     `json:"mailbox_id,omitempty"`
+	Email         string    `json:"email,omitempty"`
+	RequiredScope string    `json:"required_scope"`
+	ExpiresAt     time.Time `json:"expires_at"`
 }
 
 type pendingStateKV interface {
@@ -192,15 +212,16 @@ type pendingStateKV interface {
 
 // Bot implements the urMail Telegram Bot command, callback, and event handlers.
 type Bot struct {
-	mu              sync.RWMutex
-	botToken        string
-	mode            string
-	webhookSecret   string
-	miniAppURL      string
-	opsSet          map[int64]struct{}
-	pendingBinds    map[string]pendingBindEntry
-	pendingConfirms map[string]pendingConfirmEntry
-	guideCooldown   map[int64]time.Time
+	mu                   sync.RWMutex
+	botToken             string
+	mode                 string
+	webhookSecret        string
+	miniAppURL           string
+	opsSet               map[int64]struct{}
+	pendingBinds         map[string]pendingBindEntry
+	pendingConfirms      map[string]pendingConfirmEntry
+	pendingMFAChallenges map[string]pendingMFAChallenge
+	guideCooldown        map[int64]time.Time
 
 	telegram TelegramClient
 	backend  BackendClient
@@ -230,18 +251,19 @@ func New(cfg Config) (*Bot, error) {
 		fkv = kv
 	}
 	return &Bot{
-		botToken:        strings.TrimSpace(cfg.BotToken),
-		mode:            mode,
-		webhookSecret:   strings.TrimSpace(cfg.WebhookSecret),
-		miniAppURL:      strings.TrimSpace(cfg.MiniAppURL),
-		opsSet:          opsSet,
-		pendingBinds:    make(map[string]pendingBindEntry),
-		pendingConfirms: make(map[string]pendingConfirmEntry),
-		guideCooldown:   make(map[int64]time.Time),
-		telegram:        cfg.Telegram,
-		backend:         cfg.Backend,
-		folders:         NewFolderCodecWithKV(fkv),
-		nowFunc:         nowFn,
+		botToken:             strings.TrimSpace(cfg.BotToken),
+		mode:                 mode,
+		webhookSecret:        strings.TrimSpace(cfg.WebhookSecret),
+		miniAppURL:           strings.TrimSpace(cfg.MiniAppURL),
+		opsSet:               opsSet,
+		pendingBinds:         make(map[string]pendingBindEntry),
+		pendingConfirms:      make(map[string]pendingConfirmEntry),
+		pendingMFAChallenges: make(map[string]pendingMFAChallenge),
+		guideCooldown:        make(map[int64]time.Time),
+		telegram:             cfg.Telegram,
+		backend:              cfg.Backend,
+		folders:              NewFolderCodecWithKV(fkv),
+		nowFunc:              nowFn,
 	}, nil
 }
 
@@ -602,6 +624,23 @@ func (b *Bot) handleLoginChallenge(ctx context.Context, botToken string, ev Even
 	}
 	if !dc.Tenant.Enabled {
 		return nil
+	}
+	// Remember the challenged account for this challenge ID so later approve/deny
+	// callbacks can verify the responder's current binding and delegated scope.
+	if challengeID := strings.TrimSpace(data.ChallengeID); challengeID != "" {
+		expiresAt := b.nowFunc().Add(pendingMFAChallengeTTL)
+		if raw := strings.TrimSpace(data.ExpiresAt); raw != "" {
+			if t, err := time.Parse(time.RFC3339Nano, raw); err == nil && t.Before(expiresAt) {
+				expiresAt = t
+			}
+		}
+		b.savePendingMFAChallenge(ctx, challengeID, pendingMFAChallenge{
+			ChallengeID:   challengeID,
+			MailboxID:     data.MailboxID,
+			Email:         strings.TrimSpace(data.Email),
+			RequiredScope: loginChallengeRespondScope,
+			ExpiresAt:     expiresAt,
+		})
 	}
 	if tok := data.EffectiveToken(); tok != "" {
 		if storer, ok := b.backend.(interface {
@@ -1997,17 +2036,31 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		if len(parts) < 3 {
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
+		challengeID := strings.TrimSpace(parts[2])
+		target, ok := b.activePendingMFAChallenge(ctx, challengeID)
+		if !ok {
+			// Fail closed for unknown/expired challenge messages and for chats that
+			// are no longer active delegated responders for the challenged account.
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
+		}
+		if err := b.validateChallengeResponder(ctx, chatID, target, target.RequiredScope); err != nil {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
+		}
 		approved := parts[1] == "y"
 		if approved {
 			confirmID := newConfirmID()
 			b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
-				Kind:        "mfa_approve",
-				ChatID:      chatID,
-				TGUserID:    cb.From.ID,
-				Locale:      locale,
-				ExpiresAt:   b.nowFunc().Add(confirmActionTTL),
-				ChallengeID: parts[2],
-				OrigText:    cb.Message.Text,
+				Kind:               "mfa_approve",
+				ChatID:             chatID,
+				TGUserID:           cb.From.ID,
+				Locale:             locale,
+				ExpiresAt:          b.nowFunc().Add(confirmActionTTL),
+				ChallengeID:        challengeID,
+				ChallengeMailboxID: target.MailboxID,
+				ChallengeEmail:     target.Email,
+				ChallengeScope:     target.RequiredScope,
+				ChallengeExpiresAt: target.ExpiresAt,
+				OrigText:           cb.Message.Text,
 			})
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
 			confirmText := escHTML(cb.Message.Text) + "\n\n<i>" + escHTML(msg.MFAApproveConfirmHint) + "</i>"
@@ -2020,7 +2073,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			return b.replyOrEditHTML(ctx, botToken, chatID, msgID, confirmText, buttons)
 		}
 		if err := b.backend.RespondLoginChallenge(ctx, LoginChallengeResponse{
-			ChallengeID:    parts[2],
+			ChallengeID:    challengeID,
 			TelegramChatID: chatID,
 			Approved:       false,
 		}); err != nil {
@@ -2134,6 +2187,82 @@ func (b *Bot) deletePendingConfirm(ctx context.Context, id string) {
 	b.mu.Lock()
 	delete(b.pendingConfirms, id)
 	b.mu.Unlock()
+}
+
+func (b *Bot) savePendingMFAChallenge(ctx context.Context, id string, entry pendingMFAChallenge) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		if raw, err := json.Marshal(entry); err == nil {
+			if err := kv.PutPendingState(ctx, "mfa_chal:"+id, raw, int64(pendingMFAChallengeTTL.Seconds())); err == nil {
+				return
+			}
+		}
+	}
+	now := b.nowFunc()
+	b.mu.Lock()
+	for k, v := range b.pendingMFAChallenges {
+		if now.After(v.ExpiresAt) {
+			delete(b.pendingMFAChallenges, k)
+		}
+	}
+	b.pendingMFAChallenges[id] = entry
+	b.mu.Unlock()
+}
+
+func (b *Bot) peekPendingMFAChallenge(ctx context.Context, id string) (pendingMFAChallenge, bool) {
+	if kv, ok := b.backend.(pendingStateKV); ok {
+		if raw, found, err := kv.GetPendingState(ctx, "mfa_chal:"+id); err == nil && found && len(raw) > 0 {
+			var entry pendingMFAChallenge
+			if json.Unmarshal(raw, &entry) == nil {
+				return entry, true
+			}
+		}
+	}
+	b.mu.RLock()
+	entry, ok := b.pendingMFAChallenges[id]
+	b.mu.RUnlock()
+	return entry, ok
+}
+
+func (b *Bot) activePendingMFAChallenge(ctx context.Context, id string) (pendingMFAChallenge, bool) {
+	if strings.TrimSpace(id) == "" {
+		return pendingMFAChallenge{}, false
+	}
+	entry, ok := b.peekPendingMFAChallenge(ctx, id)
+	if !ok || entry.ExpiresAt.IsZero() || !b.nowFunc().Before(entry.ExpiresAt) {
+		return pendingMFAChallenge{}, false
+	}
+	return entry, true
+}
+
+// validateChallengeResponder re-queries the chat's current mailbox bindings and
+// requires an active binding for the challenged account carrying requiredScope.
+// The host filters revoked/expired links, and both ListMailboxes and this check
+// fail closed if the binding, account match or delegated scope is gone.
+func (b *Bot) validateChallengeResponder(ctx context.Context, chatID int64, target pendingMFAChallenge, requiredScope string) error {
+	if chatID <= 0 {
+		return ErrNotBound
+	}
+	scope := strings.TrimSpace(requiredScope)
+	if scope == "" || (target.MailboxID <= 0 && strings.TrimSpace(target.Email) == "") {
+		return ErrNotBound
+	}
+	bindings, err := b.backend.ListMailboxes(ctx, chatID)
+	if err != nil {
+		return err
+	}
+	for _, mb := range bindings {
+		if mb.TelegramChatID != 0 && mb.TelegramChatID != chatID {
+			continue
+		}
+		if !matchesAccountTarget(mb.MailboxID, mb.MailboxAddress, target.MailboxID, target.Email) {
+			continue
+		}
+		if !slices.Contains(mb.DelegatedScopes, scope) {
+			continue
+		}
+		return nil
+	}
+	return ErrNotBound
 }
 
 func activeMailboxForStatus(st ChatStatus) MailboxBinding {
@@ -2401,6 +2530,24 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 		return b.replyOrEditHTML(ctx, botToken, chatID, msgID, updatedText, updatedButtons)
 
 	case "mfa_approve":
+		// Re-query the chat's current bindings and delegated scope: the responder
+		// may have been revoked or unbound after the challenge was delivered or
+		// after the approve confirmation card was shown.
+		target := pendingMFAChallenge{
+			ChallengeID:   entry.ChallengeID,
+			MailboxID:     entry.ChallengeMailboxID,
+			Email:         entry.ChallengeEmail,
+			RequiredScope: entry.ChallengeScope,
+			ExpiresAt:     entry.ChallengeExpiresAt,
+		}
+		if target.ChallengeID == "" || (!target.ExpiresAt.IsZero() && !b.nowFunc().Before(target.ExpiresAt)) {
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.BindRequired)
+			return nil
+		}
+		if err := b.validateChallengeResponder(ctx, chatID, target, entry.ChallengeScope); err != nil {
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.BindRequired)
+			return nil
+		}
 		if err := b.backend.RespondLoginChallenge(ctx, LoginChallengeResponse{
 			ChallengeID:    entry.ChallengeID,
 			TelegramChatID: chatID,

@@ -221,6 +221,7 @@ type HostAccountLink struct {
 	Preferences       map[string]any `json:"preferences,omitempty"`
 	CreatedAt         time.Time      `json:"created_at"`
 	RevokedAt         *time.Time     `json:"revoked_at,omitempty"`
+	ExpiresAt         *time.Time     `json:"expires_at,omitempty"`
 }
 
 // HostMailFolder mirrors PluginMailFolder from /api/plugin/v1/mailboxes/:id/folders.
@@ -740,7 +741,15 @@ func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ 
 	}
 	bindings := make([]MailboxBinding, 0, len(res.Links))
 	panelBindings := make([]PanelBinding, 0, len(res.Links))
+	now := time.Now()
 	for _, link := range res.Links {
+		// This endpoint fetches /api/plugin/v1/links directly rather than via
+		// ListLinks, so revoked/expired links must be filtered here as well;
+		// otherwise notifications, alerts and login challenges are routed to a
+		// revoked Telegram binding.
+		if !hostAccountLinkActive(link, now) {
+			continue
+		}
 		mb := linkToMailboxBinding(link)
 		bindings = append(bindings, mb)
 		panelBindings = append(panelBindings, PanelBinding{
@@ -842,7 +851,18 @@ func (b *HostAPIBackend) ListLinks(ctx context.Context, externalSubject string) 
 	if _, err := b.doAPI(ctx, "GET", path, nil, &res); err != nil {
 		return nil, err
 	}
-	return res.Links, nil
+	// The host filters revoked links, but do not rely on that alone: treat a
+	// link with an explicit revocation or expiry as unusable everywhere the
+	// plugin resolves a chat's mailbox bindings.
+	now := time.Now()
+	links := make([]HostAccountLink, 0, len(res.Links))
+	for _, link := range res.Links {
+		if !hostAccountLinkActive(link, now) {
+			continue
+		}
+		links = append(links, link)
+	}
+	return links, nil
 }
 
 func (b *HostAPIBackend) PatchLink(ctx context.Context, linkID int64, patch map[string]any) (HostAccountLink, error) {
@@ -875,7 +895,16 @@ func (b *HostAPIBackend) ListMailboxes(ctx context.Context, chatID int64) ([]Mai
 	}
 	out := make([]MailboxBinding, 0, len(links))
 	for _, link := range links {
-		out = append(out, linkToMailboxBinding(link))
+		mb := linkToMailboxBinding(link)
+		// Never trust a link returned for another chat even if the host list
+		// endpoint ignores or misapplies the external_subject filter.
+		if chatID <= 0 || mb.TelegramChatID != chatID {
+			continue
+		}
+		if mb.MailboxID <= 0 {
+			continue
+		}
+		out = append(out, mb)
 	}
 	return out, nil
 }
@@ -983,6 +1012,26 @@ func (b *HostAPIBackend) resolveActiveMailboxID(ctx context.Context, chatID, mai
 	return 0, "", ErrNotBound
 }
 
+// requireMailboxBinding verifies that mailboxID is actively bound to chatID
+// before any mail operation forwards caller-controlled identifiers to the host.
+// Resolving bindings here is essential because the host mailbox API authorizes
+// the plugin's service credentials, not the Telegram chat.
+func (b *HostAPIBackend) requireMailboxBinding(ctx context.Context, chatID, mailboxID int64) error {
+	if chatID <= 0 || mailboxID <= 0 {
+		return ErrNotBound
+	}
+	bindings, err := b.ListMailboxes(ctx, chatID)
+	if err != nil {
+		return err
+	}
+	for _, mb := range bindings {
+		if mb.MailboxID == mailboxID {
+			return nil
+		}
+	}
+	return ErrNotBound
+}
+
 func (b *HostAPIBackend) ListInbox(ctx context.Context, chatID, mailboxID int64, unreadOnly bool, limit, offset int) (InboxPageResult, error) {
 	mbID, mbAddr, err := b.resolveActiveMailboxID(ctx, chatID, mailboxID)
 	if err != nil {
@@ -1024,6 +1073,9 @@ func (b *HostAPIBackend) ListInbox(ctx context.Context, chatID, mailboxID int64,
 }
 
 func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage, error) {
+	if err := b.requireMailboxBinding(ctx, ref.TelegramChatID, ref.MailboxID); err != nil {
+		return MailMessage{}, err
+	}
 	detail, err := b.GetMessage(ctx, ref.MailboxID, ref.UID)
 	if err != nil {
 		return MailMessage{}, err
@@ -1055,17 +1107,22 @@ func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage
 }
 
 func (b *HostAPIBackend) SummarizeMail(ctx context.Context, ref MailRef) (SummarizeResult, error) {
+	if err := b.requireMailboxBinding(ctx, ref.TelegramChatID, ref.MailboxID); err != nil {
+		return SummarizeResult{}, err
+	}
 	return b.summarizeMessage(ctx, ref.MailboxID, ref.UID, ref.UIDValidity, ref.Folder, "", 0)
 }
 
 func (b *HostAPIBackend) SendMail(ctx context.Context, req SendMailRequest) (SendMailResult, error) {
-	mbID := req.MailboxID
-	if mbID <= 0 {
-		resolvedID, _, err := b.resolveActiveMailboxID(ctx, req.TelegramChatID, 0)
-		if err != nil {
-			return SendMailResult{}, err
-		}
-		mbID = resolvedID
+	if req.TelegramChatID <= 0 {
+		return SendMailResult{}, ErrNotBound
+	}
+	// Always resolve through the chat's bindings. A positive caller-supplied
+	// MailboxID must be present for this chat; zero keeps the existing
+	// default-mailbox flow.
+	mbID, _, err := b.resolveActiveMailboxID(ctx, req.TelegramChatID, req.MailboxID)
+	if err != nil {
+		return SendMailResult{}, err
 	}
 	return b.SendMessageRaw(ctx, mbID, map[string]any{
 		"to":          req.To,
@@ -1105,6 +1162,9 @@ func (b *HostAPIBackend) PutFolderCode(ctx context.Context, code, folder string)
 }
 
 func (b *HostAPIBackend) MailAction(ctx context.Context, action string, ref MailRef) error {
+	if err := b.requireMailboxBinding(ctx, ref.TelegramChatID, ref.MailboxID); err != nil {
+		return err
+	}
 	return b.ApplyMessageActionsWithFolder(ctx, ref.MailboxID, ref.Folder, []int64{ref.UID}, []string{action})
 }
 
@@ -1421,7 +1481,72 @@ func (b *HostAPIBackend) AckEvent(ctx context.Context, deliveryID string) error 
 	return err
 }
 
+// hostAccountLinkActive reports whether a binding may still authorize actions.
+// Revoked links and links past their expiry (top-level expires_at or the
+// preferences.expires_at fallback used by older link records) must be treated
+// as absent rather than merely hidden from the UI.
+func hostAccountLinkActive(link HostAccountLink, now time.Time) bool {
+	if link.RevokedAt != nil {
+		return false
+	}
+	if link.ExpiresAt != nil && !now.Before(*link.ExpiresAt) {
+		return false
+	}
+	if link.Preferences != nil {
+		if raw, ok := link.Preferences["expires_at"]; ok {
+			if expiry, ok := accountLinkExpiry(raw); ok && !now.Before(expiry) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func accountLinkExpiry(v any) (time.Time, bool) {
+	switch x := v.(type) {
+	case time.Time:
+		return x, true
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return time.Time{}, false
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t, true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return unixTimeFromSeconds(f), true
+		}
+		return time.Time{}, false
+	case float64:
+		return unixTimeFromSeconds(x), true
+	case float32:
+		return unixTimeFromSeconds(float64(x)), true
+	case int:
+		return time.Unix(int64(x), 0), true
+	case int64:
+		return time.Unix(x, 0), true
+	case json.Number:
+		if f, err := x.Float64(); err == nil {
+			return unixTimeFromSeconds(f), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func unixTimeFromSeconds(sec float64) time.Time {
+	if sec >= 1e12 {
+		return time.UnixMilli(int64(sec))
+	}
+	return time.Unix(int64(sec), 0)
+}
+
 func linkToMailboxBinding(link HostAccountLink) MailboxBinding {
+	// A revoked link never authorizes a binding, even if a caller passes it in
+	// without going through ListLinks/GetDispatchContext filtering.
+	if link.RevokedAt != nil {
+		return MailboxBinding{}
+	}
 	chatID, _ := strconv.ParseInt(strings.TrimSpace(link.ExternalChatID), 10, 64)
 	userID, _ := strconv.ParseInt(strings.TrimSpace(link.ExternalSubject), 10, 64)
 	if chatID == 0 {

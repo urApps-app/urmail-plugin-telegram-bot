@@ -882,6 +882,10 @@ func TestPushMFACallbacksAndOpsAlerts(t *testing.T) {
 			{UserID: "u1", Email: "admin@t1.com", DelegatedScopes: []string{"auth:challenge:respond"}, TelegramChatID: 8001, Locale: "en"},
 		},
 	}
+	backend.mailboxesByChat[8001] = []bot.MailboxBinding{{
+		TenantID: "t1", MailboxID: 42, MailboxAddress: "admin@t1.com", TelegramChatID: 8001, Locale: "en",
+		DelegatedScopes: []string{"mail:read", "auth:challenge:respond"},
+	}}
 
 	b, err := bot.New(bot.Config{
 		BotToken:           "plat-tok",
@@ -941,6 +945,19 @@ func TestPushMFACallbacksAndOpsAlerts(t *testing.T) {
 			Data:    mfaEdit.Buttons[0][0].CallbackData,
 		},
 	})
+	// A second pending challenge for the immediate deny path.
+	chal2Raw, _ := json.Marshal(bot.LoginChallengeData{
+		ChallengeID: "chal-abc-456",
+		Email:       "admin@t1.com",
+	})
+	if err := b.HandleEvent(ctx, bot.EventEnvelope{
+		Type:     bot.EventAuthLoginChallenge,
+		TenantID: "t1",
+		UserID:   "u1",
+		Data:     chal2Raw,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		CallbackQuery: &bot.TelegramCallbackQuery{
 			ID:      "cb-2",
@@ -2152,6 +2169,7 @@ func TestTwoStepConfirmationCancelExpiryAndCrossUser(t *testing.T) {
 	ctx := context.Background()
 	backend.mailboxesByChat[9201] = []bot.MailboxBinding{{
 		TenantID: "1", MailboxID: 55, MailboxAddress: "u@example.com", TelegramChatID: 9201, IsDefault: true, Locale: "en",
+		DelegatedScopes: []string{"mail:read", "auth:challenge:respond"},
 	}}
 
 	// 1. Spam cancel restores original triage buttons.
@@ -2179,6 +2197,17 @@ func TestTwoStepConfirmationCancelExpiryAndCrossUser(t *testing.T) {
 	}
 
 	// 2. MFA approve cancel restores Approve/Deny buttons.
+	backend.dispatchByKey[bot.EventAuthLoginChallenge+":1:"] = bot.DispatchContext{
+		Tenant: bot.TenantConfig{TenantID: "1", Enabled: true},
+		MailboxBindings: []bot.MailboxBinding{{
+			MailboxID: 55, MailboxAddress: "u@example.com", TelegramChatID: 9201, Locale: "en",
+			DelegatedScopes: []string{"mail:read", "auth:challenge:respond"},
+		}},
+	}
+	chalRaw, _ := json.Marshal(bot.LoginChallengeData{ChallengeID: "chal-99", MailboxID: 55, Email: "u@example.com"})
+	if err := b.HandleEvent(ctx, bot.EventEnvelope{Type: bot.EventAuthLoginChallenge, TenantID: "1", Data: chalRaw}); err != nil {
+		t.Fatal(err)
+	}
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		CallbackQuery: &bot.TelegramCallbackQuery{
 			ID: "cb-mf1", From: bot.TelegramUser{ID: 9201, LanguageCode: "en"},
