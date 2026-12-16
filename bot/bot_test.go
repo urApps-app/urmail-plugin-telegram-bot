@@ -557,6 +557,7 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 				Locale:             "en",
 				NotifyEnabled:      true,
 				AutoSummaryOnMatch: true,
+				DelegatedScopes:    []string{"mail:read", "mail:send"},
 			},
 		},
 	}
@@ -578,6 +579,7 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 				Locale:             "zh-CN",
 				NotifyEnabled:      true,
 				AutoSummaryOnMatch: true,
+				DelegatedScopes:    []string{"mail:read", "mail:send"},
 			},
 		},
 	}
@@ -1232,6 +1234,7 @@ func TestHTMLEscapingHostileInputsAndHTTPClientWire(t *testing.T) {
 				Locale:             "en",
 				NotifyEnabled:      true,
 				AutoSummaryOnMatch: true,
+				DelegatedScopes:    []string{"mail:read", "mail:send"},
 			},
 		},
 		OpsChatIDs: []int64{9902},
@@ -1357,12 +1360,13 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 		},
 		MailboxBindings: []bot.MailboxBinding{
 			{
-				TenantID:       "t1",
-				MailboxID:      42,
-				MailboxAddress: "alice@example.com",
-				TelegramChatID: 7001,
-				Locale:         "zh-CN",
-				NotifyEnabled:  true,
+				TenantID:        "t1",
+				MailboxID:       42,
+				MailboxAddress:  "alice@example.com",
+				TelegramChatID:  7001,
+				Locale:          "zh-CN",
+				NotifyEnabled:   true,
+				DelegatedScopes: []string{"mail:read", "mail:send", "mail:write"},
 			},
 		},
 	}
@@ -2440,7 +2444,7 @@ func TestFolderCodecPersistentKV(t *testing.T) {
 	fc2 := bot.NewFolderCodecWithKV(backend)
 
 	longFolder := "Archive/2026/重要项目-财务与法务归档-超长文件夹名称"
-	code := fc1.Encode(longFolder, 12)
+	code := fc1.Encode("42", longFolder, 12)
 	if !strings.HasPrefix(code, "h") || len(code) > 12 {
 		t.Fatalf("expected deterministic hash code <= 12 bytes, got %q", code)
 	}
@@ -2449,7 +2453,7 @@ func TestFolderCodecPersistentKV(t *testing.T) {
 		t.Fatalf("cross-instance Decode(%q) = %q, want %q", code, got, longFolder)
 	}
 	// Deterministic: encoding on fc2 returns the exact same code.
-	if code2 := fc2.Encode(longFolder, 12); code2 != code {
+	if code2 := fc2.Encode("42", longFolder, 12); code2 != code {
 		t.Fatalf("expected deterministic code %q, got %q", code, code2)
 	}
 }

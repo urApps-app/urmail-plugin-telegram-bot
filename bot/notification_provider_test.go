@@ -18,7 +18,8 @@ func TestDeliverNotificationFollowsPluginPreferences(t *testing.T) {
 		if req.Method == "GET" && strings.HasPrefix(req.Path, "/api/plugin/v1/links") {
 			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"links": []map[string]any{{
 				"id": 1, "mailbox_id": 42, "external_subject": "7001", "is_default": true,
-				"preferences": map[string]any{"mailbox_address": "alice@example.com", "notify_enabled": true, "locale": "zh-CN"},
+				"delegated_scopes": []string{"mail:read", "mail:send", "mail:write"},
+				"preferences":      map[string]any{"mailbox_address": "alice@example.com", "notify_enabled": true, "locale": "zh-CN"},
 			}}})}, nil
 		}
 		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil

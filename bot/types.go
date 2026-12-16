@@ -89,6 +89,43 @@ func (p ContentPolicy) AllowsSend() bool {
 	return p.Effective() == PolicyAllowSend
 }
 
+// Delegated scope constants carried by a host account link.
+const (
+	ScopeMailRead  = "mail:read"
+	ScopeMailSend  = "mail:send"
+	ScopeMailWrite = "mail:write"
+)
+
+// HasDelegatedScope reports whether the link delegated the scope.
+func HasDelegatedScope(scopes []string, scope string) bool {
+	return slices.Contains(scopes, scope)
+}
+
+// contentPolicyPermissiveness orders policies from strictest (0) to most
+// permissive (3) so the effective policy can take the stricter of two.
+var contentPolicyPermissiveness = map[ContentPolicy]int{
+	PolicyNotifyOnly: 0,
+	PolicySummary:    1,
+	PolicyFullBody:   2,
+	PolicyAllowSend:  3,
+}
+
+// EffectiveBindingPolicy resolves the per-link content policy against the
+// tenant/plugin-level policy. An empty per-link policy inherits the tenant
+// policy; an explicit per-link policy can restrict but never exceed the
+// tenant policy (the stricter of the two wins) (F-31b57add2c/X-8f53a29961).
+func EffectiveBindingPolicy(linkPolicy, tenantPolicy ContentPolicy) ContentPolicy {
+	tp := tenantPolicy.Effective()
+	if strings.TrimSpace(string(linkPolicy)) == "" {
+		return tp
+	}
+	bp := linkPolicy.Effective()
+	if contentPolicyPermissiveness[bp] <= contentPolicyPermissiveness[tp] {
+		return bp
+	}
+	return tp
+}
+
 // Event type constants subscribed by the plugin manifest.
 const (
 	EventMessageReceived        = "message.received.v1"

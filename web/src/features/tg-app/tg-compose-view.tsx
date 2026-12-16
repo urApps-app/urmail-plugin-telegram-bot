@@ -30,7 +30,9 @@ import {
   sendTgMail,
   TgContactItem,
   TgMailboxBinding,
+  TgContentPolicy,
   TgSendAttachment,
+  tgPolicyAllows,
 } from "./tg-app-api";
 import { formatFileSize } from "./tg-app-utils";
 
@@ -71,6 +73,8 @@ export interface PendingTgSend {
 export interface TgComposeViewProps {
   bindings: TgMailboxBinding[];
   defaultMailboxId: number;
+  /** Tenant-level content policy used when a binding sets none. */
+  tenantPolicy?: TgContentPolicy | string;
   signatureByMailbox?: Record<number, string>;
   seed: ComposeSeed | null;
   onQueueSend?: (pending: PendingTgSend) => void;
@@ -101,6 +105,7 @@ function draftKey(mailboxId: number): string {
 export function TgComposeView({
   bindings,
   defaultMailboxId,
+  tenantPolicy,
   signatureByMailbox,
   seed,
   onQueueSend,
@@ -319,6 +324,22 @@ export function TgComposeView({
   const submitSend = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!mailboxId || sending) return;
+    // Enforce the content policy of the mailbox actually being sent from
+    // (binding policy, falling back to the tenant policy) — not the active
+    // binding's policy (F-2d3d760efb).
+    const composeBinding = bindings.find((b) => b.mailbox_id === mailboxId);
+    if (
+      !tgPolicyAllows(
+        composeBinding?.content_policy ?? tenantPolicy,
+        "send",
+      )
+    ) {
+      setStatusMsg({
+        kind: "err",
+        text: t("tg_app.send_disabled", { defaultValue: "当前策略不允许发送邮件" }),
+      });
+      return;
+    }
     const toList = to
       .split(/[,\n;]/)
       .map((s) => s.trim())

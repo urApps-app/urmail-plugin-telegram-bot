@@ -38,7 +38,7 @@ func mailboxLinkFixture(id, mailboxID, chatID int64, active bool, mutate func(ma
 		"email":               fmt.Sprintf("mailbox-%d@example.com", mailboxID),
 		"external_subject":    chat,
 		"external_chat_id":    chat,
-		"delegated_scopes":    []string{"mail:read", "mail:send"},
+		"delegated_scopes":    []string{"mail:read", "mail:send", "mail:write"},
 		"is_active_selection": active,
 		"preferences":         map[string]any{"notify_enabled": true},
 	}

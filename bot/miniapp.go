@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,9 +25,11 @@ const (
 	miniAppSecretDomain      = "urmail-tg-miniapp-v1"
 	bindConfirmDomain        = "urmail-tg-bind-confirm-v1"
 	attachmentDownloadDomain = "urmail-tg-att-dl-v1"
-	// miniAppTokenQueryParam carries the Mini App session token: the host strips
-	// the Authorization header from public routes, so the (30 minute, HMAC
-	// signed) token travels in the query string instead.
+	// miniAppTokenQueryParam carries the Mini App session token as a query
+	// fallback. The Authorization bearer header is preferred: query strings
+	// end up in host/proxy/CDN logs, so the header transport wins whenever the
+	// host forwards it (F-cf522b9b0f). The token itself is HMAC signed and
+	// short-lived.
 	miniAppTokenQueryParam = "access_token"
 )
 
@@ -333,24 +337,26 @@ func (h *MiniAppHandler) Handle(ctx context.Context, req PluginHTTPRequest) Plug
 	return jsonResp(404, map[string]string{"error": "NOT_FOUND"})
 }
 
-// miniAppSessionToken extracts the session token from the query string
-// (access_token) or, when a host does forward it, an Authorization bearer
-// header. Mailbox/tenant identity headers are never consulted.
-func miniAppSessionToken(req PluginHTTPRequest) string {
+// miniAppSessionToken extracts the session token from the Authorization
+// bearer header when the host forwards it, falling back to the query string
+// (access_token) only for hosts that strip request headers. The header is
+// preferred so the token stays out of URL logs (F-cf522b9b0f). Mailbox/tenant
+// identity headers are never consulted.
+func MiniAppSessionToken(req PluginHTTPRequest) string {
+	authHeader := strings.TrimSpace(headerIgnoreCase(req.Headers, "Authorization"))
+	if len(authHeader) > len("bearer ") && strings.EqualFold(authHeader[:len("bearer ")], "bearer ") {
+		return strings.TrimSpace(authHeader[len("bearer "):])
+	}
 	if q, err := url.ParseQuery(req.Query); err == nil {
 		if t := strings.TrimSpace(q.Get(miniAppTokenQueryParam)); t != "" {
 			return t
 		}
 	}
-	authHeader := strings.TrimSpace(headerIgnoreCase(req.Headers, "Authorization"))
-	if len(authHeader) > len("bearer ") && strings.EqualFold(authHeader[:len("bearer ")], "bearer ") {
-		return strings.TrimSpace(authHeader[len("bearer "):])
-	}
 	return ""
 }
 
 func (h *MiniAppHandler) authenticate(ctx context.Context, req PluginHTTPRequest) (*MiniAppClaims, *PluginHTTPResponse) {
-	token := miniAppSessionToken(req)
+	token := MiniAppSessionToken(req)
 	if token == "" {
 		r := jsonResp(401, map[string]string{"error": "UNAUTHORIZED"})
 		return nil, &r
@@ -373,7 +379,16 @@ func (h *MiniAppHandler) authenticate(ctx context.Context, req PluginHTTPRequest
 	return claims, nil
 }
 
+// maxMiniAppAuthBodyB64 bounds the /auth request body. The route is
+// unauthenticated, so it must not decode attacker-controlled unbounded
+// input before verification (F-71c43332fb). Telegram initData is a few
+// KiB at most; 64 KiB decoded is generous.
+const maxMiniAppAuthBodyB64 = ((64 << 10) + 2) / 3 * 4
+
 func (h *MiniAppHandler) handleAuth(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
+	if len(req.BodyB64) > maxMiniAppAuthBodyB64 {
+		return jsonResp(400, map[string]string{"error": "INVALID_PARAMS"})
+	}
 	var body struct {
 		InitData string `json:"init_data"`
 	}
@@ -397,7 +412,9 @@ func (h *MiniAppHandler) handleAuth(ctx context.Context, req PluginHTTPRequest) 
 	if err != nil {
 		return jsonResp(500, map[string]string{"error": "INTERNAL_ERROR"})
 	}
-	exp := h.now().Add(30 * time.Minute)
+	// Short session lifetime: the query-string fallback puts the token into
+	// URLs, so it must expire quickly (F-cf522b9b0f).
+	exp := h.now().Add(15 * time.Minute)
 	token, err := SignMiniAppToken(secret, MiniAppClaims{
 		TelegramUserID:   tgUser.ID,
 		TelegramUsername: tgUser.Username,
@@ -570,6 +587,13 @@ func (h *MiniAppHandler) handleUnifiedMessages(ctx context.Context, req PluginHT
 	total := 0
 	anyMore := false
 	for _, mb := range bindings {
+		// Unified inbox only includes links that delegated mail:read and
+		// respects each link's effective content policy for snippets
+		// (X-de549e05d3 / X-b6c835a74c).
+		if !HasDelegatedScope(mb.DelegatedScopes, ScopeMailRead) {
+			continue
+		}
+		mbPolicy := EffectiveBindingPolicy(mb.ContentPolicy, h.backend.GetSelfContentPolicy(ctx))
 		res, err := h.backend.ListMessagesFull(ctx, mb.MailboxID, folder, searchQ, unreadOnly, starredOnly, limit+offset, 0)
 		if err != nil {
 			continue
@@ -583,8 +607,12 @@ func (h *MiniAppHandler) handleUnifiedMessages(ctx context.Context, req PluginHT
 			if m.Date != nil {
 				sortAt = *m.Date
 			}
+			item := mapHostSummaryToMiniAppItem(mb.MailboxID, mb.MailboxAddress, folder, m)
+			if !mbPolicy.AllowsFullBody() {
+				item["snippet"] = ""
+			}
 			all = append(all, unifiedEntry{
-				item:   mapHostSummaryToMiniAppItem(mb.MailboxID, mb.MailboxAddress, folder, m),
+				item:   item,
 				sortAt: sortAt,
 				uid:    m.UID,
 			})
@@ -771,6 +799,18 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		return jsonResp(404, map[string]string{"error": "BINDING_NOT_FOUND"})
 	}
 
+	// Per-link delegated scopes and the effective content policy govern what
+	// this route may return or do (F-b292fd9c5d / F-31b57add2c).
+	linkBinding := linkToMailboxBinding(*activeLink)
+	effectivePolicy := EffectiveBindingPolicy(ContentPolicy(activeLink.ContentPolicy), h.backend.GetSelfContentPolicy(ctx))
+	requireScope := func(scope string) *PluginHTTPResponse {
+		if !HasDelegatedScope(activeLink.DelegatedScopes, scope) {
+			r := jsonResp(403, map[string]string{"error": "SCOPE_NOT_DELEGATED"})
+			return &r
+		}
+		return nil
+	}
+
 	switch {
 	case req.Method == "GET" && rest == "preferences":
 		prefs, err := h.backend.GetMailboxPreferences(ctx, mbID)
@@ -790,6 +830,9 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		return jsonResp(200, updated)
 
 	case req.Method == "GET" && rest == "folders":
+		if r := requireScope(ScopeMailRead); r != nil {
+			return *r
+		}
 		folders, err := h.backend.ListFolders(ctx, mbID)
 		if err != nil {
 			return mapBackendError(err)
@@ -797,6 +840,9 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		return jsonResp(200, map[string]any{"folders": folders})
 
 	case req.Method == "GET" && rest == "messages":
+		if r := requireScope(ScopeMailRead); r != nil {
+			return *r
+		}
 		q, _ := url.ParseQuery(req.Query)
 		folder := strings.TrimSpace(q.Get("folder"))
 		if folder == "" {
@@ -811,7 +857,13 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		mb := linkToMailboxBinding(*activeLink)
 		items := make([]map[string]any, 0, len(res.Messages))
 		for _, m := range res.Messages {
-			items = append(items, mapHostSummaryToMiniAppItem(mb.MailboxID, mb.MailboxAddress, folder, m))
+			item := mapHostSummaryToMiniAppItem(mb.MailboxID, mb.MailboxAddress, folder, m)
+			// Snippets are mail content: only expose them when the effective
+			// policy allows full-body access (X-b6c835a74c).
+			if !effectivePolicy.AllowsFullBody() {
+				item["snippet"] = ""
+			}
+			items = append(items, item)
 		}
 		return jsonResp(200, map[string]any{
 			"mailbox_id":      mb.MailboxID,
@@ -823,6 +875,9 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		})
 
 	case req.Method == "POST" && rest == "messages/batch-action":
+		if r := requireScope(ScopeMailWrite); r != nil {
+			return *r
+		}
 		var body struct {
 			Folder  string   `json:"folder"`
 			UIDs    []int64  `json:"uids"`
@@ -845,6 +900,9 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		return jsonResp(200, map[string]any{"status": "ok", "count": len(body.UIDs)})
 
 	case req.Method == "GET" && rest == "contacts":
+		if r := requireScope(ScopeMailRead); r != nil {
+			return *r
+		}
 		q, _ := url.ParseQuery(req.Query)
 		contacts, err := h.backend.ListContacts(ctx, mbID, q.Get("q"), parseIntQuery(q.Get("limit"), 20, 1, 50))
 		if err != nil {
@@ -856,6 +914,9 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		return jsonResp(200, map[string]any{"contacts": contacts})
 
 	case req.Method == "POST" && rest == "send":
+		if r := requireScope(ScopeMailSend); r != nil {
+			return *r
+		}
 		var payload map[string]any
 		if err := decodeJSONBody(req.BodyB64, &payload); err != nil {
 			return jsonResp(400, map[string]string{"error": "INVALID_PARAMS"})
@@ -870,13 +931,20 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		})
 
 	case strings.HasPrefix(rest, "messages/"):
-		return h.routeMessageSubpath(ctx, req, claims, mbID, strings.TrimPrefix(rest, "messages/"))
+		return h.routeMessageSubpath(ctx, req, claims, mbID, strings.TrimPrefix(rest, "messages/"), linkBinding, effectivePolicy)
 	}
 
 	return jsonResp(404, map[string]string{"error": "NOT_FOUND"})
 }
 
-func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTPRequest, claims *MiniAppClaims, mbID int64, msgRest string) PluginHTTPResponse {
+func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTPRequest, claims *MiniAppClaims, mbID int64, msgRest string, linkBinding MailboxBinding, effectivePolicy ContentPolicy) PluginHTTPResponse {
+	requireScope := func(scope string) *PluginHTTPResponse {
+		if !HasDelegatedScope(linkBinding.DelegatedScopes, scope) {
+			r := jsonResp(403, map[string]string{"error": "SCOPE_NOT_DELEGATED"})
+			return &r
+		}
+		return nil
+	}
 	uidStr, tail, hasTail := strings.Cut(msgRest, "/")
 	uid, err := strconv.ParseInt(uidStr, 10, 64)
 	if err != nil || uid <= 0 {
@@ -884,6 +952,14 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 	}
 	if !hasTail {
 		if req.Method == "GET" {
+			if r := requireScope(ScopeMailRead); r != nil {
+				return *r
+			}
+			// Full message bodies require a policy that allows them
+			// (F-31b57add2c); reject before touching the backend.
+			if !effectivePolicy.AllowsFullBody() {
+				return jsonResp(403, map[string]string{"error": "POLICY_DENIED"})
+			}
 			q, _ := url.ParseQuery(req.Query)
 			folder := strings.TrimSpace(q.Get("folder"))
 			if folder == "" {
@@ -904,10 +980,9 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 					toAddrs = append(toAddrs, HostMailAddress{Email: addr})
 				}
 			}
+			// Only ever serve host-sanitized HTML. Falling back to the raw
+			// HTMLBody would bypass the server sanitizer (X-2baea2b321).
 			htmlOut := detail.SanitizedHTML
-			if htmlOut == "" {
-				htmlOut = detail.HTMLBody
-			}
 			var dateVal any
 			if detail.Date != nil {
 				dateVal = detail.Date.UTC().Format(time.RFC3339)
@@ -941,6 +1016,12 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 
 	switch {
 	case req.Method == "POST" && tail == "summarize":
+		if r := requireScope(ScopeMailRead); r != nil {
+			return *r
+		}
+		if !effectivePolicy.AllowsSummary() {
+			return jsonResp(403, map[string]string{"error": "POLICY_DENIED"})
+		}
 		q, _ := url.ParseQuery(req.Query)
 		folder := strings.TrimSpace(q.Get("folder"))
 		if folder == "" {
@@ -964,6 +1045,9 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 		})
 
 	case req.Method == "POST" && tail == "action":
+		if r := requireScope(ScopeMailWrite); r != nil {
+			return *r
+		}
 		var body struct {
 			Folder  string   `json:"folder"`
 			Action  string   `json:"action"`
@@ -985,6 +1069,9 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 		return jsonResp(200, map[string]any{"status": "ok"})
 
 	case req.Method == "POST" && tail == "move":
+		if r := requireScope(ScopeMailWrite); r != nil {
+			return *r
+		}
 		var body struct {
 			Folder       string `json:"folder"`
 			TargetFolder string `json:"target_folder"`
@@ -998,6 +1085,15 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 		return jsonResp(200, map[string]any{"status": "ok"})
 
 	case req.Method == "POST" && strings.HasPrefix(tail, "attachments/") && strings.HasSuffix(tail, "/link"):
+		if r := requireScope(ScopeMailRead); r != nil {
+			return *r
+		}
+		// Attachments carry full message content: a policy that does not
+		// allow full-body access must not mint download links
+		// (X-e3412a6d89).
+		if !effectivePolicy.AllowsFullBody() {
+			return jsonResp(403, map[string]string{"error": "POLICY_DENIED"})
+		}
 		q, _ := url.ParseQuery(req.Query)
 		folder := strings.TrimSpace(q.Get("folder"))
 		if folder == "" {
@@ -1050,10 +1146,7 @@ func (h *MiniAppHandler) handleDownloadByToken(ctx context.Context, rawToken str
 	if filename == "" {
 		filename = "attachment.bin"
 	}
-	ct := strings.TrimSpace(att.ContentType)
-	if ct == "" {
-		ct = "application/octet-stream"
-	}
+	ct := SanitizeAttachmentContentType(att.ContentType)
 	return PluginHTTPResponse{
 		Status: 200,
 		Headers: map[string]string{
@@ -1067,6 +1160,27 @@ func (h *MiniAppHandler) handleDownloadByToken(ctx context.Context, rawToken str
 	}
 }
 
+// safeMediaTypeRe accepts only a strict type/subtype media-type token with no
+// parameters, control characters, or header-breaking separators.
+var safeMediaTypeRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,126}/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,126}$`)
+
+// sanitizeAttachmentContentType reduces attacker-controlled attachment
+// metadata to a safe media-type token. Anything that does not parse as a
+// plain media type, or carries parameters/control characters, falls back to
+// application/octet-stream so it can never inject into a response header
+// (F-2089a2a655).
+func SanitizeAttachmentContentType(raw string) string {
+	ct := strings.TrimSpace(raw)
+	if ct != "" {
+		if mt, _, err := mime.ParseMediaType(ct); err == nil &&
+			safeMediaTypeRe.MatchString(mt) &&
+			!strings.ContainsAny(mt, "\r\n\x00") {
+			return mt
+		}
+	}
+	return "application/octet-stream"
+}
+
 func mapBackendError(err error) PluginHTTPResponse {
 	switch {
 	case errors.Is(err, ErrNotBound):
@@ -1078,7 +1192,9 @@ func mapBackendError(err error) PluginHTTPResponse {
 	case errors.Is(err, ErrQuotaExceeded):
 		return jsonResp(429, map[string]string{"error": "AI_QUOTA_EXCEEDED"})
 	default:
-		return jsonResp(502, map[string]string{"error": err.Error()})
+		// Never mirror raw backend error text to Mini App clients; it can
+		// disclose internal endpoints and KV error details (F-d7ea3f65f9).
+		return jsonResp(502, map[string]string{"error": "BACKEND_ERROR"})
 	}
 }
 

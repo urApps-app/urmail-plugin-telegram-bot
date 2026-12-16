@@ -39,6 +39,7 @@
   "delegated_scopes": [
     "mail:read",
     "mail:send",
+    "mail:write",
     "auth:challenge:respond"
   ],
   "providers": {

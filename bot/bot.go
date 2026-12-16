@@ -70,9 +70,11 @@ func NewFolderCodecWithKV(kv folderCodecKV) *FolderCodec {
 	}
 }
 
-// Encode returns a compact folder code, reserving "I" for INBOX.
-// maxCodeBytes constrains the encoded folder token length.
-func (fc *FolderCodec) Encode(folder string, maxCodeBytes int) string {
+// Encode returns a compact folder code scoped to the owning mailbox, reserving
+// "I" for INBOX. The scope keeps identical folder names in different
+// mailboxes/tenants from sharing (and poisoning) each other's hash codes
+// (F-b926335f78). maxCodeBytes constrains the encoded folder token length.
+func (fc *FolderCodec) Encode(scope, folder string, maxCodeBytes int) string {
 	trimmed := strings.TrimSpace(folder)
 	if trimmed == "" || strings.EqualFold(trimmed, "INBOX") {
 		return "I"
@@ -80,26 +82,30 @@ func (fc *FolderCodec) Encode(folder string, maxCodeBytes int) string {
 	if maxCodeBytes < 4 {
 		maxCodeBytes = 4
 	}
+	scopedKey := strings.TrimSpace(scope) + "\x00" + trimmed
 
 	fc.mu.RLock()
-	if code, ok := fc.toCode[trimmed]; ok && len(code) <= maxCodeBytes {
+	if code, ok := fc.toCode[scopedKey]; ok && len(code) <= maxCodeBytes {
 		fc.mu.RUnlock()
 		return code
 	}
 	fc.mu.RUnlock()
 
-	// Try stateless base64url encoding if it fits comfortably.
+	// Try stateless base64url encoding if it fits comfortably. It is
+	// injective, so it needs no scoping.
 	if encoded := "b" + base64.RawURLEncoding.EncodeToString([]byte(trimmed)); len(encoded) <= maxCodeBytes && len(encoded) <= 18 {
 		fc.mu.Lock()
-		fc.toCode[trimmed] = encoded
+		fc.toCode[scopedKey] = encoded
 		fc.toName[encoded] = trimmed
 		fc.mu.Unlock()
 		return encoded
 	}
 
-	// Deterministic short hash persisted in Host KV so any WASM instance can decode it.
-	sum := sha256.Sum256([]byte(trimmed))
-	hexLen := 8
+	// Deterministic hash over scope+folder, persisted in Host KV so any WASM
+	// instance can decode it. 16 hex chars (64-bit) make cross-tenant prefix
+	// collisions infeasible; fall back shorter only under a tight budget.
+	sum := sha256.Sum256([]byte(scopedKey))
+	hexLen := 16
 	if maxCodeBytes-1 < hexLen {
 		hexLen = maxCodeBytes - 1
 	}
@@ -109,7 +115,7 @@ func (fc *FolderCodec) Encode(folder string, maxCodeBytes int) string {
 	code := "h" + hex.EncodeToString(sum[:])[:hexLen]
 
 	fc.mu.Lock()
-	fc.toCode[trimmed] = code
+	fc.toCode[scopedKey] = code
 	fc.toName[code] = trimmed
 	fc.mu.Unlock()
 
@@ -284,16 +290,18 @@ func (b *Bot) ApplyRuntimeConfig(rc RuntimeConfig) {
 	b.botToken = strings.TrimSpace(rc.BotToken)
 	b.mode = normalizeMode(rc.Mode)
 	b.webhookSecret = strings.TrimSpace(rc.WebhookSecret)
-	if strings.TrimSpace(rc.MiniAppURL) != "" {
-		b.miniAppURL = strings.TrimSpace(rc.MiniAppURL)
+	// Assign unconditionally so a cleared mini_app_url also clears the stored
+	// value on the next reload; any webhook-origin fallback has already been
+	// applied upstream in ToRuntimeConfig (X-0cf901c218).
+	b.miniAppURL = strings.TrimSpace(rc.MiniAppURL)
+	// Rebuild the ops set even from an empty or nil list so removing all ops
+	// chats takes effect on reload instead of requiring a restart
+	// (X-4f712eb44d).
+	opsSet := make(map[int64]struct{}, len(rc.OpsChatIDs))
+	for _, id := range rc.OpsChatIDs {
+		opsSet[id] = struct{}{}
 	}
-	if rc.OpsChatIDs != nil {
-		opsSet := make(map[int64]struct{}, len(rc.OpsChatIDs))
-		for _, id := range rc.OpsChatIDs {
-			opsSet[id] = struct{}{}
-		}
-		b.opsSet = opsSet
-	}
+	b.opsSet = opsSet
 }
 
 func (b *Bot) currentMiniAppURL() string {
@@ -359,7 +367,7 @@ func (b *Bot) buildMailCallback(prefix string, mbID int64, folder string, uid, u
 	suffix := fmt.Sprintf(":%d:%d", uid, uv)
 	basePrefix := fmt.Sprintf("%s:%d:", prefix, mbID)
 	maxFCode := maxCallbackDataBytes - len(basePrefix) - len(suffix)
-	fCode := b.folders.Encode(folder, maxFCode)
+	fCode := b.folders.Encode(strconv.FormatInt(mbID, 10), folder, maxFCode)
 	data := basePrefix + fCode + suffix
 	if len(data) > maxCallbackDataBytes {
 		// Fallback to minimal numeric folder token if IDs are unexpectedly huge.
@@ -439,15 +447,22 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 	if !dc.Tenant.Enabled {
 		return nil
 	}
-	policy := dc.Tenant.ContentPolicy.Effective()
 	folder := fallbackStr(data.Folder, "INBOX")
 
 	var firstErr error
 	for _, binding := range dc.MailboxBindings {
+		// A link without delegated mail:read must never see mail content in
+		// notifications or auto-summaries (X-de549e05d3).
+		if !HasDelegatedScope(binding.DelegatedScopes, ScopeMailRead) {
+			continue
+		}
 		notifyNewMail, includeAISummary, _ := b.mailboxNotificationPrefs(ctx, binding)
 		if !notifyNewMail {
 			continue
 		}
+		// The per-link content policy can only restrict, never exceed, the
+		// tenant policy (X-8f53a29961).
+		policy := EffectiveBindingPolicy(binding.ContentPolicy, dc.Tenant.ContentPolicy)
 		filter := dc.Tenant.DefaultFilters
 		if len(binding.Filters.Senders) > 0 || len(binding.Filters.Folders) > 0 || len(binding.Filters.RuleIDs) > 0 {
 			filter = binding.Filters
@@ -1448,9 +1463,14 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 	if !privateChat {
 		switch cmd {
 		case "/ops", "/status":
+			// Authorize before touching the backend: a successful backend
+			// response must not bypass the ops chat check (F-57b2e1374d).
+			if !b.isOpsChat(chatID) {
+				return b.reply(ctx, botToken, chatID, msg.OpsUnauthorized)
+			}
 			outText, buttons, err := b.formatOpsStatus(ctx, chatID, false, msg)
 			if err != nil {
-				if errors.Is(err, ErrUnauthorizedOps) || !b.isOpsChat(chatID) {
+				if errors.Is(err, ErrUnauthorizedOps) {
 					return b.reply(ctx, botToken, chatID, msg.OpsUnauthorized)
 				}
 				return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.OpsFailed, err.Error()))
@@ -1496,9 +1516,13 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 		return b.handleBindPreview(ctx, botToken, chatID, tgUserID, tgUsername, locale, fields[1])
 
 	case "/ops", "/status":
+		// Authorize before touching the backend (F-57b2e1374d).
+		if !b.isOpsChat(chatID) {
+			return b.reply(ctx, botToken, chatID, msg.OpsUnauthorized)
+		}
 		outText, buttons, err := b.formatOpsStatus(ctx, chatID, true, msg)
 		if err != nil {
-			if errors.Is(err, ErrUnauthorizedOps) || !b.isOpsChat(chatID) {
+			if errors.Is(err, ErrUnauthorizedOps) {
 				return b.reply(ctx, botToken, chatID, msg.OpsUnauthorized)
 			}
 			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.OpsFailed, err.Error()))
@@ -1787,9 +1811,13 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
 			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, 0, msg)
 		case "ops":
+			// Authorize before touching the backend (F-57b2e1374d).
+			if !b.isOpsChat(chatID) {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.OpsUnauthorized)
+			}
 			outText, buttons, err := b.formatOpsStatus(ctx, chatID, isPrivateChat(cb.Message), msg)
 			if err != nil {
-				if errors.Is(err, ErrUnauthorizedOps) || !b.isOpsChat(chatID) {
+				if errors.Is(err, ErrUnauthorizedOps) {
 					return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.OpsUnauthorized)
 				}
 				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.OpsFailed, err.Error()))
@@ -1801,9 +1829,13 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		}
 
 	case "ops":
+		// Authorize before touching the backend (F-57b2e1374d).
+		if !b.isOpsChat(chatID) {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.OpsUnauthorized)
+		}
 		outText, buttons, err := b.formatOpsStatus(ctx, chatID, isPrivateChat(cb.Message), msg)
 		if err != nil {
-			if errors.Is(err, ErrUnauthorizedOps) || !b.isOpsChat(chatID) {
+			if errors.Is(err, ErrUnauthorizedOps) {
 				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.OpsUnauthorized)
 			}
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.OpsFailed, err.Error()))

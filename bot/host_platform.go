@@ -1017,6 +1017,15 @@ func (b *HostAPIBackend) resolveActiveMailboxID(ctx context.Context, chatID, mai
 // Resolving bindings here is essential because the host mailbox API authorizes
 // the plugin's service credentials, not the Telegram chat.
 func (b *HostAPIBackend) requireMailboxBinding(ctx context.Context, chatID, mailboxID int64) error {
+	return b.requireMailboxBindingScope(ctx, chatID, mailboxID)
+}
+
+// requireMailboxBindingScope resolves the chat's active binding for mailboxID
+// and, when requiredScope is non-empty, additionally requires that the host
+// link delegated that scope. All chat-scoped mail operations funnel through
+// here so a binding whose host link lacks mail:read/mail:send/mail:write
+// cannot drive the corresponding operations (X-30b5c1486f).
+func (b *HostAPIBackend) requireMailboxBindingScope(ctx context.Context, chatID, mailboxID int64, requiredScope ...string) error {
 	if chatID <= 0 || mailboxID <= 0 {
 		return ErrNotBound
 	}
@@ -1025,9 +1034,15 @@ func (b *HostAPIBackend) requireMailboxBinding(ctx context.Context, chatID, mail
 		return err
 	}
 	for _, mb := range bindings {
-		if mb.MailboxID == mailboxID {
-			return nil
+		if mb.MailboxID != mailboxID {
+			continue
 		}
+		for _, scope := range requiredScope {
+			if !HasDelegatedScope(mb.DelegatedScopes, scope) {
+				return ErrPolicyDenied
+			}
+		}
+		return nil
 	}
 	return ErrNotBound
 }
@@ -1035,6 +1050,9 @@ func (b *HostAPIBackend) requireMailboxBinding(ctx context.Context, chatID, mail
 func (b *HostAPIBackend) ListInbox(ctx context.Context, chatID, mailboxID int64, unreadOnly bool, limit, offset int) (InboxPageResult, error) {
 	mbID, mbAddr, err := b.resolveActiveMailboxID(ctx, chatID, mailboxID)
 	if err != nil {
+		return InboxPageResult{}, err
+	}
+	if err := b.requireMailboxBindingScope(ctx, chatID, mbID, ScopeMailRead); err != nil {
 		return InboxPageResult{}, err
 	}
 	if limit <= 0 {
@@ -1073,7 +1091,7 @@ func (b *HostAPIBackend) ListInbox(ctx context.Context, chatID, mailboxID int64,
 }
 
 func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage, error) {
-	if err := b.requireMailboxBinding(ctx, ref.TelegramChatID, ref.MailboxID); err != nil {
+	if err := b.requireMailboxBindingScope(ctx, ref.TelegramChatID, ref.MailboxID, ScopeMailRead); err != nil {
 		return MailMessage{}, err
 	}
 	detail, err := b.GetMessage(ctx, ref.MailboxID, ref.UID)
@@ -1107,7 +1125,7 @@ func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage
 }
 
 func (b *HostAPIBackend) SummarizeMail(ctx context.Context, ref MailRef) (SummarizeResult, error) {
-	if err := b.requireMailboxBinding(ctx, ref.TelegramChatID, ref.MailboxID); err != nil {
+	if err := b.requireMailboxBindingScope(ctx, ref.TelegramChatID, ref.MailboxID, ScopeMailRead); err != nil {
 		return SummarizeResult{}, err
 	}
 	return b.summarizeMessage(ctx, ref.MailboxID, ref.UID, ref.UIDValidity, ref.Folder, "", 0)
@@ -1122,6 +1140,9 @@ func (b *HostAPIBackend) SendMail(ctx context.Context, req SendMailRequest) (Sen
 	// default-mailbox flow.
 	mbID, _, err := b.resolveActiveMailboxID(ctx, req.TelegramChatID, req.MailboxID)
 	if err != nil {
+		return SendMailResult{}, err
+	}
+	if err := b.requireMailboxBindingScope(ctx, req.TelegramChatID, mbID, ScopeMailSend); err != nil {
 		return SendMailResult{}, err
 	}
 	return b.SendMessageRaw(ctx, mbID, map[string]any{
@@ -1162,7 +1183,7 @@ func (b *HostAPIBackend) PutFolderCode(ctx context.Context, code, folder string)
 }
 
 func (b *HostAPIBackend) MailAction(ctx context.Context, action string, ref MailRef) error {
-	if err := b.requireMailboxBinding(ctx, ref.TelegramChatID, ref.MailboxID); err != nil {
+	if err := b.requireMailboxBindingScope(ctx, ref.TelegramChatID, ref.MailboxID, ScopeMailWrite); err != nil {
 		return err
 	}
 	return b.ApplyMessageActionsWithFolder(ctx, ref.MailboxID, ref.Folder, []int64{ref.UID}, []string{action})
@@ -1196,7 +1217,13 @@ func (b *HostAPIBackend) RespondLoginChallenge(ctx context.Context, req LoginCha
 	return err
 }
 
-func (b *HostAPIBackend) GetOpsStatus(ctx context.Context, _ int64) (OpsStatus, error) {
+func (b *HostAPIBackend) GetOpsStatus(ctx context.Context, chatID int64) (OpsStatus, error) {
+	// Platform ops status carries the service credentials' view of the
+	// deployment; a chat that is not on the ops allow-list must never see it,
+	// regardless of what the backend endpoint returns (F-9b4a26cff4).
+	if cfg, err := b.LoadCachedConfig(ctx); err == nil && !containsInt64(cfg.OpsChatIDs, chatID) {
+		return OpsStatus{}, ErrUnauthorizedOps
+	}
 	m, err := b.GetOpsStatusMap(ctx)
 	if err != nil {
 		return OpsStatus{}, err

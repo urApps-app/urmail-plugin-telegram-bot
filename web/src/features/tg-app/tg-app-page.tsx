@@ -743,10 +743,27 @@ export function TgAppPage() {
     }
   };
 
-  const effectivePolicy = activeBinding?.content_policy ?? contentPolicy;
-  const canReadBody = tgPolicyAllows(effectivePolicy, "read");
-  const canSummarize = tgPolicyAllows(effectivePolicy, "summarize");
-  const canSendMail = tgPolicyAllows(effectivePolicy, "send");
+  // F-2d3d760efb: gate by the policy of the mailbox actually being viewed or
+  // sent from — the binding matching detail/selectedRef (falling back to the
+  // tenant policy) — not the active/default binding.
+  const policyForMailbox = useCallback(
+    (mailboxId?: number): TgContentPolicy | string | undefined => {
+      const b =
+        mailboxId && mailboxId > 0
+          ? bindings.find((x) => x.mailbox_id === mailboxId)
+          : undefined;
+      return b?.content_policy ?? contentPolicy;
+    },
+    [bindings, contentPolicy],
+  );
+  const viewedPolicy = policyForMailbox(detail?.mailbox_id ?? selectedRef?.mailboxId);
+  const canReadBody = tgPolicyAllows(viewedPolicy, "read");
+  const canSummarize = tgPolicyAllows(viewedPolicy, "summarize");
+  // Compose stays reachable when any bound mailbox allows sending;
+  // TgComposeView enforces the policy of the mailbox selected in the composer.
+  const canSendMail = bindings.some((b) =>
+    tgPolicyAllows(b.content_policy ?? contentPolicy, "send"),
+  );
 
   const handleSummarize = async () => {
     if (!detail || !canSummarize) return;
@@ -1400,6 +1417,7 @@ export function TgAppPage() {
         <TgComposeView
           bindings={bindings}
           defaultMailboxId={activeBinding?.mailbox_id ?? 0}
+          tenantPolicy={contentPolicy}
           signatureByMailbox={Object.fromEntries(
             Object.entries(mailboxPrefsById).map(([id, p]) => [
               Number(id),

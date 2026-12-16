@@ -210,6 +210,13 @@ export function localizeFolderName(
   }
 }
 
+// metaRefreshRe matches <meta http-equiv="refresh"> (single- or double-
+// quoted, any attribute order) so email HTML cannot self-navigate the
+// sandboxed iframe to a remote origin and escape the remote-image CSP
+// (X-2baea2b321).
+const metaRefreshRe =
+  /<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi;
+
 export function buildSandboxedEmailSrcDoc(
   htmlFragment: string,
   opts: {
@@ -287,6 +294,6 @@ export function buildSandboxedEmailSrcDoc(
   }
 </style>
 </head>
-<body><div class="urmail-email-wrap">${htmlFragment}</div></body>
+<body><div class="urmail-email-wrap">${htmlFragment.replace(metaRefreshRe, "")}</div></body>
 </html>`;
 }
