@@ -2,7 +2,7 @@
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
-Version 4.2.0 requires urMail 2.0+ (tested up to 2.9.1), Host ABI 3, and UI contract 2.
+Version 4.3.0 requires urMail 2.0+ (tested up to 2.10.0), Host ABI 3, and UI contract 2.
 
 ## Features
 
@@ -80,6 +80,11 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
    `/hooks/telegram/webhook`.
 
 ## Changelog
+
+### 4.3.0
+
+- **安全修复**：修复审计 Critical（邮件操作信任调用方 MailboxID）与多项 High/Medium：登录挑战复核响应者绑定、撤销/过期链接全面排除、绑定策略取严、ops 路由鉴权前置、附件/snippet/Compose 策略门、folder code 按邮箱哈希、Content-Type 清洗、`/auth` 体积上限等。
+- **契约**：manifest 新增 `mail:write` scope（邮件操作按钮/发送），需在审批流中重新批准；早期无 scope 记录的链接需重新授权。
 
 ### 4.2.0
 
