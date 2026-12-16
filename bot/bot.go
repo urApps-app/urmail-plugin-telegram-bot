@@ -1915,22 +1915,34 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.FetchingSummary)
-		res, err := b.backend.SummarizeMail(ctx, ref)
-		if err != nil {
+		return b.handleSummarizeMail(ctx, botToken, chatID, ref, parts[1:], msg)
+
+	case "ai_ok":
+		ref, ok := b.parseMailCallbackRef(chatID, parts[1:])
+		if !ok {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+		}
+		granter, ok := b.backend.(AISummaryConsentGranter)
+		if !ok {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.AISummaryUnavailable)
+		}
+		if err := granter.GrantAISummaryConsent(ctx, chatID, ref.MailboxID); err != nil {
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.AISummaryUnavailable)
 			switch {
 			case errors.Is(err, ErrNotBound):
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
 			case errors.Is(err, ErrScopeNotDelegated):
 				return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
+			case errors.Is(err, ErrAINotConfigured):
+				return b.reply(ctx, botToken, chatID, msg.AISummaryNotConfigured)
 			case errors.Is(err, ErrPolicyDenied):
 				return b.reply(ctx, botToken, chatID, msg.AISummaryDisabled)
-			case errors.Is(err, ErrQuotaExceeded):
-				return b.reply(ctx, botToken, chatID, msg.AISummaryQuotaExceed)
 			default:
-				return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.AISummaryFailed, err.Error()))
+				return b.reply(ctx, botToken, chatID, msg.AISummaryUnavailable)
 			}
 		}
-		return b.replyHTML(ctx, botToken, chatID, fmt.Sprintf("<b>%s</b>\n<blockquote>%s</blockquote>", msg.LabelAISummary, escHTML(strings.TrimSpace(res.Summary))))
+		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.AISummaryConsentGranted)
+		return b.handleSummarizeMail(ctx, botToken, chatID, ref, parts[1:], msg)
 
 	case "rd":
 		ref, ok := b.parseMailCallbackRef(chatID, parts[1:])
@@ -2767,6 +2779,37 @@ func (b *Bot) buildMailActionButtons(actionCode string, ref MailRef, doneActions
 		rows = append(rows, []InlineButton{*openBtn})
 	}
 	return rows
+}
+
+func (b *Bot) handleSummarizeMail(ctx context.Context, botToken string, chatID int64, ref MailRef, refArgs []string, msg i18nBundle) error {
+	res, err := b.backend.SummarizeMail(ctx, ref)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotBound):
+			return b.sendBindRequired(ctx, botToken, chatID, msg)
+		case errors.Is(err, ErrScopeNotDelegated):
+			return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
+		case errors.Is(err, ErrAIConsentRequired), errors.Is(err, ErrAIDelegationRequired):
+			if _, ok := b.backend.(AISummaryConsentGranter); ok {
+				cbData := "ai_ok:" + strings.Join(refArgs, ":")
+				return b.replyWithButtons(ctx, botToken, chatID, msg.AISummaryConsentPrompt, [][]InlineButton{
+					{{Text: msg.BtnConfirmAIConsent, CallbackData: cbData}},
+				})
+			}
+			return b.reply(ctx, botToken, chatID, msg.AISummaryConsentPrompt)
+		case errors.Is(err, ErrAINotConfigured):
+			return b.reply(ctx, botToken, chatID, msg.AISummaryNotConfigured)
+		case errors.Is(err, ErrAIUnavailable):
+			return b.reply(ctx, botToken, chatID, msg.AISummaryUnavailable)
+		case errors.Is(err, ErrPolicyDenied):
+			return b.reply(ctx, botToken, chatID, msg.AISummaryDisabled)
+		case errors.Is(err, ErrQuotaExceeded):
+			return b.reply(ctx, botToken, chatID, msg.AISummaryQuotaExceed)
+		default:
+			return b.reply(ctx, botToken, chatID, msg.AISummaryUnavailable)
+		}
+	}
+	return b.replyHTML(ctx, botToken, chatID, fmt.Sprintf("<b>%s</b>\n<blockquote>%s</blockquote>", msg.LabelAISummary, escHTML(strings.TrimSpace(res.Summary))))
 }
 
 func (b *Bot) parseMailCallbackRef(chatID int64, args []string) (MailRef, bool) {

@@ -26,9 +26,14 @@ type i18nBundle struct {
 	LabelFolder           string
 	LabelAttachments      string
 	LabelAISummary        string
-	AISummaryQuotaExceed  string
-	AISummaryFailed       string
-	AISummaryDisabled     string
+	AISummaryQuotaExceed    string
+	AISummaryFailed         string
+	AISummaryDisabled       string
+	AISummaryConsentPrompt  string
+	BtnConfirmAIConsent     string
+	AISummaryConsentGranted string
+	AISummaryNotConfigured  string
+	AISummaryUnavailable    string
 	ReadDisabled          string
 	ReadFailed            string
 	SendDisabled          string
@@ -180,9 +185,14 @@ var bundleZH = i18nBundle{
 	LabelFolder:          "文件夹",
 	LabelAttachments:     "📎 %d 个附件",
 	LabelAISummary:       "🤖 AI 摘要",
-	AISummaryQuotaExceed: "🤖 AI 摘要：不可用（AI 配额已耗尽）",
-	AISummaryFailed:      "AI 摘要生成失败：%s",
-	AISummaryDisabled:    "当前安全策略为 notify_only，不允许在 Telegram 中生成 AI 摘要。",
+	AISummaryQuotaExceed:    "🤖 AI 摘要：不可用（AI 配额已耗尽）",
+	AISummaryFailed:         "AI 摘要生成失败：%s",
+	AISummaryDisabled:       "当前安全策略为 notify_only，不允许在 Telegram 中生成 AI 摘要。",
+	AISummaryConsentPrompt:  "使用 AI 摘要前，需要授权 AI 应用读取该邮箱邮件并允许云端处理。是否立即授权并重试？",
+	BtnConfirmAIConsent:     "✅ 同意授权并重试摘要",
+	AISummaryConsentGranted: "已授权 AI 应用，正在重新生成摘要…",
+	AISummaryNotConfigured:  "管理员尚未配置 AI 摘要应用，请在管理控制台完成配置。",
+	AISummaryUnavailable:    "AI 摘要服务暂时不可用，请稍后重试。",
 	ReadDisabled:         "当前安全策略不允许在 Telegram 中查看邮件正文（需要 full_body 或 allow_send），可通过 Mini App 安全查看。",
 	ReadFailed:           "读取邮件失败：%s",
 	SendDisabled:         "当前安全策略不允许在 Telegram 对话中发送邮件（需要 allow_send），可通过 Mini App 发送。",
@@ -364,9 +374,14 @@ var bundleEN = i18nBundle{
 	LabelFolder:          "Folder",
 	LabelAttachments:     "📎 %d attachments",
 	LabelAISummary:       "🤖 AI Summary",
-	AISummaryQuotaExceed: "🤖 AI Summary: unavailable (quota exceeded)",
-	AISummaryFailed:      "AI summary failed: %s",
-	AISummaryDisabled:    "Blocked by security policy: AI summaries are disabled under notify_only.",
+	AISummaryQuotaExceed:    "🤖 AI Summary: unavailable (quota exceeded)",
+	AISummaryFailed:         "AI summary failed: %s",
+	AISummaryDisabled:       "Blocked by security policy: AI summaries are disabled under notify_only.",
+	AISummaryConsentPrompt:  "Before generating an AI summary, authorize the AI app to read mail and use cloud processing for this mailbox. Authorize now and retry?",
+	BtnConfirmAIConsent:     "✅ Authorize & Retry Summary",
+	AISummaryConsentGranted: "AI authorization granted. Generating summary…",
+	AISummaryNotConfigured:  "No AI summary app is configured yet. Please configure one in the admin console.",
+	AISummaryUnavailable:    "AI summary service is temporarily unavailable. Please try again later.",
 	ReadDisabled:         "Blocked by security policy: reading body in chat requires full_body or allow_send. Open in Mini App instead.",
 	ReadFailed:           "Failed to read message: %s",
 	SendDisabled:         "Blocked by security policy: sending in chat requires allow_send. Open in Mini App instead.",

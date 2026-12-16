@@ -609,11 +609,27 @@ func (b *HostAPIBackend) doAPI(ctx context.Context, method, path string, reqBody
 	case 429:
 		return resp.Status, ErrQuotaExceeded
 	case 403:
-		lower := strings.ToLower(string(rawResp))
+		rawText := string(rawResp)
+		lower := strings.ToLower(rawText)
+		if strings.Contains(rawText, "AI_CLOUD_CONSENT_REQUIRED") {
+			return resp.Status, ErrAIConsentRequired
+		}
+		if strings.Contains(rawText, "AI_MAIL_DELEGATION_REQUIRED") {
+			return resp.Status, ErrAIDelegationRequired
+		}
 		if strings.Contains(lower, "ops") {
 			return resp.Status, ErrUnauthorizedOps
 		}
 		return resp.Status, ErrPolicyDenied
+	case 503:
+		rawText := string(rawResp)
+		if strings.Contains(rawText, "AI_NOT_CONFIGURED") {
+			return resp.Status, ErrAINotConfigured
+		}
+		if strings.Contains(rawText, "AI_UNAVAILABLE") || strings.Contains(rawText, "AI_BUDGET_IMPORT_REQUIRED") {
+			return resp.Status, ErrAIUnavailable
+		}
+		return resp.Status, fmt.Errorf("host api %s %s: status %d: %s", method, path, resp.Status, strings.TrimSpace(rawText))
 	case 404:
 		if strings.Contains(string(rawResp), "LINK_NOT_FOUND") || strings.Contains(string(rawResp), "BINDING_NOT_FOUND") {
 			return resp.Status, ErrNotBound
@@ -1129,6 +1145,15 @@ func (b *HostAPIBackend) SummarizeMail(ctx context.Context, ref MailRef) (Summar
 		return SummarizeResult{}, err
 	}
 	return b.summarizeMessage(ctx, ref.MailboxID, ref.UID, ref.UIDValidity, ref.Folder, "", 0)
+}
+
+func (b *HostAPIBackend) GrantAISummaryConsent(ctx context.Context, chatID, mailboxID int64) error {
+	if err := b.requireMailboxBindingScope(ctx, chatID, mailboxID, ScopeMailRead); err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/api/plugin/v1/mailboxes/%d/ai/consent", mailboxID)
+	_, err := b.doAPI(ctx, "POST", path, map[string]any{}, nil)
+	return err
 }
 
 func (b *HostAPIBackend) SendMail(ctx context.Context, req SendMailRequest) (SendMailResult, error) {

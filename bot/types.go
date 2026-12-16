@@ -149,7 +149,11 @@ var (
 	ErrScopeNotDelegated = errors.New("telegram-bot: required scope not delegated")
 	ErrUnauthorizedOps   = errors.New("telegram-bot: unauthorized ops query")
 	ErrInvalidConfig     = errors.New("telegram-bot: invalid configuration")
-	ErrQuotaExceeded     = errors.New("telegram-bot: ai quota exceeded")
+	ErrQuotaExceeded        = errors.New("telegram-bot: ai quota exceeded")
+	ErrAIConsentRequired    = errors.New("telegram-bot: ai cloud consent required")
+	ErrAIDelegationRequired = errors.New("telegram-bot: ai mail delegation required")
+	ErrAINotConfigured      = errors.New("telegram-bot: ai summary provider not configured")
+	ErrAIUnavailable        = errors.New("telegram-bot: ai summary unavailable")
 )
 
 // RuntimeConfig holds the platform-wide Telegram Bot configuration fetched from urmaild.
@@ -489,6 +493,12 @@ type TelegramClient interface {
 	SetMyCommands(ctx context.Context, botToken string, languageCode string, commands []BotCommand) error
 	SetChatCommands(ctx context.Context, botToken string, chatID int64, languageCode string, commands []BotCommand) error
 	SetChatMenuButton(ctx context.Context, botToken string, text, webAppURL string) error
+}
+
+// AISummaryConsentGranter is optionally implemented by BackendClient to record explicit
+// member confirmation for AI mail summary authorization from Telegram inline buttons.
+type AISummaryConsentGranter interface {
+	GrantAISummaryConsent(ctx context.Context, chatID, mailboxID int64) error
 }
 
 // BackendClient communicates with urmaild's internal Telegram plugin APIs.

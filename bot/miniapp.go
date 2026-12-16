@@ -1194,6 +1194,14 @@ func mapBackendError(err error) PluginHTTPResponse {
 		return jsonResp(403, map[string]string{"error": "POLICY_DENIED"})
 	case errors.Is(err, ErrUnauthorizedOps):
 		return jsonResp(403, map[string]string{"error": "UNAUTHORIZED_OPS"})
+	case errors.Is(err, ErrAIConsentRequired):
+		return jsonResp(403, map[string]string{"error": "AI_CLOUD_CONSENT_REQUIRED"})
+	case errors.Is(err, ErrAIDelegationRequired):
+		return jsonResp(403, map[string]string{"error": "AI_MAIL_DELEGATION_REQUIRED"})
+	case errors.Is(err, ErrAINotConfigured):
+		return jsonResp(503, map[string]string{"error": "AI_NOT_CONFIGURED"})
+	case errors.Is(err, ErrAIUnavailable):
+		return jsonResp(503, map[string]string{"error": "AI_UNAVAILABLE"})
 	case errors.Is(err, ErrQuotaExceeded):
 		return jsonResp(429, map[string]string{"error": "AI_QUOTA_EXCEEDED"})
 	default:
