@@ -1042,7 +1042,16 @@ func (h *MiniAppHandler) routeMessageSubpath(ctx context.Context, req PluginHTTP
 		if err != nil {
 			return mapBackendError(err)
 		}
+		if (res.Status == "reserved" || res.Status == "uncertain") && strings.TrimSpace(res.Summary) == "" {
+			return jsonResp(202, map[string]any{
+				"status":       res.Status,
+				"operation_id": res.OperationID,
+				"summary":      "",
+				"summary_text": "",
+			})
+		}
 		return jsonResp(200, map[string]any{
+			"status":       "completed",
 			"summary":      res.Summary,
 			"summary_text": res.Summary,
 		})

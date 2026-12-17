@@ -196,6 +196,8 @@ export interface TgMailboxPreferences {
 }
 
 export interface TgSummarizeResponse {
+  status?: string;
+  operation_id?: string;
   summary_text?: string;
   summary?: unknown;
   model?: string;

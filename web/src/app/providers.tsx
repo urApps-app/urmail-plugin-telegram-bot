@@ -86,6 +86,8 @@ export function I18nProvider({
         await i18n.use(initReactI18next).init({
           lng: locale,
           fallbackLng: FALLBACK_LOCALE,
+          keySeparator: false,
+          nsSeparator: false,
           resources: { [locale]: { translation: catalogue } },
           interpolation: { escapeValue: false },
         });

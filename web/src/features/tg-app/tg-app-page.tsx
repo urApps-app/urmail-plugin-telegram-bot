@@ -140,6 +140,12 @@ export function TgAppPage() {
   const inboxReqRef = useRef(0);
   const foldersReqRef = useRef(0);
   const detailReqRef = useRef(0);
+  const summaryReqRef = useRef(0);
+
+  useEffect(() => {
+    summaryReqRef.current += 1;
+    setSummaryLoading(false);
+  }, [selectedRef?.mailboxId, selectedRef?.folder, selectedRef?.uid]);
 
   const adjustFolderUnread = useCallback(
     (targetFolder: string, delta: number) => {
@@ -771,23 +777,63 @@ export function TgAppPage() {
     tgPolicyAllows(tgEffectiveBindingPolicy(b.content_policy, contentPolicy), "send"),
   );
 
-  const handleSummarize = async () => {
-    if (!detail || !canSummarize) return;
+  const runSummarize = async (
+    mailboxId: number,
+    uid: number,
+    folder: string,
+  ) => {
+    const reqId = ++summaryReqRef.current;
     setSummaryLoading(true);
     try {
-      const res = await summarizeTgMessage(
-        detail.mailbox_id,
-        detail.uid,
-        detail.folder,
-      );
-      setSummaryText(res.summary_text || JSON.stringify(res.summary ?? ""));
-      hapticSuccess();
+      const maxAttempts = 25;
+      const pollDelayMs = 2000;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const res = await summarizeTgMessage(mailboxId, uid, folder);
+        if (summaryReqRef.current !== reqId) return;
+        const text =
+          (res.summary_text || "").trim() ||
+          (typeof res.summary === "string"
+            ? res.summary.trim()
+            : res.summary
+              ? JSON.stringify(res.summary)
+              : "");
+        if (
+          (res.status === "reserved" || res.status === "uncertain") &&
+          !text
+        ) {
+          if (attempt + 1 < maxAttempts) {
+            await new Promise((resolve) =>
+              window.setTimeout(resolve, pollDelayMs),
+            );
+            if (summaryReqRef.current !== reqId) return;
+            continue;
+          }
+          hapticError();
+          setSummaryText(
+            t("error.AI_UNAVAILABLE", {
+              defaultValue: "摘要生成耗时较长，请稍后重试",
+            }),
+          );
+          return;
+        }
+        setSummaryText(text);
+        hapticSuccess();
+        return;
+      }
     } catch (err: unknown) {
+      if (summaryReqRef.current !== reqId) return;
       hapticError();
       setSummaryText(errorMessage(err));
     } finally {
-      setSummaryLoading(false);
+      if (summaryReqRef.current === reqId) {
+        setSummaryLoading(false);
+      }
     }
+  };
+
+  const handleSummarize = async () => {
+    if (!detail || !canSummarize) return;
+    await runSummarize(detail.mailbox_id, detail.uid, detail.folder);
   };
 
   const handleReplyFromDetail = (mode: "reply" | "reply_all" | "forward") => {
@@ -1241,20 +1287,11 @@ export function TgAppPage() {
                         type="button"
                         disabled={summaryLoading}
                         onClick={() => {
-                          setSummaryLoading(true);
-                          void summarizeTgMessage(
+                          void runSummarize(
                             selectedRef.mailboxId,
                             selectedRef.uid,
                             selectedRef.folder,
-                          )
-                            .then((res) => {
-                              setSummaryText(
-                                res.summary_text ||
-                                  JSON.stringify(res.summary ?? ""),
-                              );
-                            })
-                            .catch((err) => setSummaryText(errorMessage(err)))
-                            .finally(() => setSummaryLoading(false));
+                          );
                         }}
                         className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
                       >

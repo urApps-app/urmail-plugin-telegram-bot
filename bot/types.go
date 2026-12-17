@@ -407,6 +407,8 @@ type MailRef struct {
 
 // SummarizeResult holds the AI summary and remaining quota metadata.
 type SummarizeResult struct {
+	Status         string `json:"status,omitempty"`
+	OperationID    string `json:"operation_id,omitempty"`
 	Summary        string `json:"summary"`
 	QuotaRemaining int    `json:"quota_remaining"`
 }
