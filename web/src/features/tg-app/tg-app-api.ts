@@ -38,9 +38,7 @@ export function tgEffectiveBindingPolicy(
   const bp = normalizeTgPolicy(linkPolicy);
   if (!bp) return tp;
   if (!tp) return bp;
-  return TG_POLICY_PERMISSIVENESS[bp] <= TG_POLICY_PERMISSIVENESS[tp]
-    ? bp
-    : tp;
+  return TG_POLICY_PERMISSIVENESS[bp] <= TG_POLICY_PERMISSIVENESS[tp] ? bp : tp;
 }
 
 export function tgPolicyAllows(
@@ -152,6 +150,8 @@ export interface TgMessageListResponse {
 }
 
 export interface TgUnifiedMessageListResponse {
+  next_cursor?: string;
+  failed_mailboxes?: number[];
   total: number;
   has_more: boolean;
   mailboxes_count: number;
@@ -458,7 +458,10 @@ async function tgFetch<T>(
       } else if (payload?.error && typeof payload.error === "object") {
         if (payload.error.code) code = payload.error.code;
         if (payload.error.message) message = payload.error.message;
-      } else if (typeof payload?.code === "string" && payload.code.trim() !== "") {
+      } else if (
+        typeof payload?.code === "string" &&
+        payload.code.trim() !== ""
+      ) {
         code = payload.code.trim();
         message = payload.message?.trim() || code;
       }
@@ -558,12 +561,14 @@ export function listTgUnifiedMessages(
     starred_only?: boolean;
     q?: string;
     limit?: number;
+    cursor?: string;
   } = {},
 ): Promise<TgUnifiedMessageListResponse> {
   const sp = new URLSearchParams();
   if (params.unread_only) sp.set("unread_only", "true");
   if (params.starred_only) sp.set("starred_only", "true");
   if (params.q) sp.set("q", params.q);
+  if (params.cursor) sp.set("cursor", params.cursor);
   if (params.limit) sp.set("limit", String(params.limit));
   return tgFetch(`${TG_API_BASE}/messages/unified?${sp.toString()}`);
 }
@@ -638,10 +643,13 @@ export function performTgMailAction(
   folder: string,
   action: TgMailAction,
 ): Promise<{ status: string }> {
-  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/messages/${uid}/action`, {
-    method: "POST",
-    body: { folder, action },
-  });
+  return tgFetch(
+    `${TG_API_BASE}/mailboxes/${mailboxId}/messages/${uid}/action`,
+    {
+      method: "POST",
+      body: { folder, action },
+    },
+  );
 }
 
 export function batchTgMailAction(
@@ -650,10 +658,13 @@ export function batchTgMailAction(
   uids: number[],
   action: TgMailAction,
 ): Promise<{ status: string; count: number }> {
-  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/messages/batch-action`, {
-    method: "POST",
-    body: { folder, uids, action },
-  });
+  return tgFetch(
+    `${TG_API_BASE}/mailboxes/${mailboxId}/messages/batch-action`,
+    {
+      method: "POST",
+      body: { folder, uids, action },
+    },
+  );
 }
 
 export function createTgAttachmentLink(
@@ -681,7 +692,50 @@ export function listTgContacts(
   );
 }
 
-export function sendTgMail(
+export interface QueuedMail {
+  key: string;
+  id: number;
+  status: string;
+  cancelled: boolean;
+  send_at: string;
+  server_time: string;
+  sent_copy_state?: string;
+  last_error?: string;
+}
+
+function checkQueueSize(body: unknown) {
+  // Leave room for the host envelope and Go's escaping of HTML characters.
+  const encoded = JSON.stringify(body).replace(/[<>&\u2028\u2029]/g, "______");
+  if (new TextEncoder().encode(encoded).length > (8 << 20) - 1024)
+    throw new RangeError("MAILBOX_MESSAGE_TOO_LARGE");
+}
+function queueRequest<T>(mailboxId: number, body: unknown) {
+  checkQueueSize(body);
+  return tgFetch<T>(TG_API_BASE + "/mailboxes/" + mailboxId + "/send-queue", {
+    method: "POST",
+    body,
+  });
+}
+
+export function listQueuedMail(mailboxId: number) {
+  return queueRequest<{ items: QueuedMail[] }>(mailboxId, { action: "list" });
+}
+
+export function cancelQueuedMail(mailboxId: number, key: string) {
+  return queueRequest<QueuedMail>(mailboxId, { action: "cancel", key });
+}
+
+// In sandboxed frames storage can be unavailable. Keep the same key for
+// retries within this editor, and recover confirmed submissions via list.
+const outstanding = new Map<number, string>();
+export class ChangedSubmissionError extends Error {
+  readonly key: string;
+  constructor(key: string) {
+    super("IDEMPOTENCY_CONFLICT");
+    this.key = key;
+  }
+}
+export async function enqueueTgMail(
   mailboxId: number,
   payload: {
     to: string[];
@@ -693,9 +747,117 @@ export function sendTgMail(
     references?: string;
     attachments?: TgSendAttachment[];
   },
-): Promise<{ status: string; message_id?: string }> {
-  return tgFetch(`${TG_API_BASE}/mailboxes/${mailboxId}/send`, {
-    method: "POST",
-    body: payload,
+  confirmedReplacement?: string,
+) {
+  const storageKey = "tg_queue_v1_" + mailboxId;
+  let key = outstanding.get(mailboxId);
+  try {
+    key ||= localStorage.getItem(storageKey) || undefined;
+  } catch {
+    /* sandbox */
+  }
+  const forget = () => {
+    outstanding.delete(mailboxId);
+    try {
+      if (localStorage.getItem(storageKey) === key)
+        localStorage.removeItem(storageKey);
+    } catch {
+      /* sandbox */
+    }
+  };
+  const validate = (row: QueuedMail) => {
+    if (
+      row?.key !== key ||
+      !row.id ||
+      !row.status ||
+      !Number.isFinite(Date.parse(row.send_at)) ||
+      !Number.isFinite(Date.parse(row.server_time))
+    )
+      throw new Error("QUEUE_UNCONFIRMED");
+    forget();
+    return row;
+  };
+  if (key) {
+    try {
+      const existing = validate(
+        await queueRequest<QueuedMail>(mailboxId, { action: "query", key }),
+      );
+      // A recovered receipt belongs to the previous submission. Never drop
+      // edits made while its status was unknown.
+      return { row: existing, recovered: true };
+    } catch (e) {
+      if (!(e instanceof ApiRequestError) || e.status !== 404) throw e;
+      // Only rotate after the user explicitly chose a new message and
+      // a final lookup did not find the old submission.
+      if (key === confirmedReplacement) key = undefined;
+    }
+  }
+  const { attachments, ...mail } = payload;
+  const chunkSize = 512 * 1024;
+  key ||= crypto.randomUUID();
+  // Reject an oversized final envelope before sending any attachment data.
+  checkQueueSize({
+    action: "submit",
+    key,
+    ...mail,
+    parts: (attachments ?? []).map((a) =>
+      Array<string>(Math.ceil(a.content_base64.length / chunkSize)).fill(
+        "0".repeat(64),
+      ),
+    ),
   });
+  outstanding.set(mailboxId, key);
+  try {
+    localStorage.setItem(storageKey, key);
+  } catch {
+    /* sandbox */
+  }
+  const parts: string[][] = [];
+  try {
+    for (const a of attachments ?? []) {
+      const refs: string[] = [];
+      // Split on a base64 quartet boundary. Keep each bridge hop small
+      // enough for the plugin's 64 MiB WASM heap including JSON copies.
+      const size = chunkSize;
+      for (let i = 0; i < a.content_base64.length; i += size) {
+        const part = {
+          ...a,
+          content_base64: a.content_base64.slice(i, i + size),
+        };
+        const result = await queueRequest<{ part_id: string }>(mailboxId, {
+          action: "stage",
+          key,
+          part,
+        });
+        if (!result.part_id) throw new Error("UPLOAD_FAILED");
+        refs.push(result.part_id);
+      }
+      parts.push(refs);
+    }
+    return {
+      row: validate(
+        await queueRequest<QueuedMail>(mailboxId, {
+          action: "submit",
+          key,
+          ...mail,
+          parts,
+        }),
+      ),
+      recovered: false,
+    };
+  } catch (err) {
+    if (
+      err instanceof ApiRequestError &&
+      err.status === 409 &&
+      err.code === "IDEMPOTENCY_CONFLICT"
+    ) {
+      throw new ChangedSubmissionError(key);
+    }
+    if (
+      err instanceof ApiRequestError &&
+      [400, 403, 413, 422].includes(err.status)
+    )
+      forget();
+    throw err;
+  }
 }

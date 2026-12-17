@@ -18,8 +18,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { useApiErrorMessage } from "@/lib/api/use-api-error-message";
 import {
+  confirmTelegramAction,
   getTelegramWebApp,
   hapticError,
   hapticSelection,
@@ -27,7 +27,9 @@ import {
 } from "./telegram-sdk";
 import {
   listTgContacts,
-  sendTgMail,
+  enqueueTgMail,
+  ChangedSubmissionError,
+  QueuedMail,
   TgContactItem,
   TgMailboxBinding,
   TgContentPolicy,
@@ -78,8 +80,11 @@ export interface TgComposeViewProps {
   tenantPolicy?: TgContentPolicy | string;
   signatureByMailbox?: Record<number, string>;
   seed: ComposeSeed | null;
-  onQueueSend?: (pending: PendingTgSend) => void;
-  onSent: () => void;
+  onQueueSend: (
+    pending: PendingTgSend,
+    row: QueuedMail,
+    recovered: boolean,
+  ) => void;
 }
 
 export interface AttachedFile extends TgSendAttachment {
@@ -110,10 +115,10 @@ export function TgComposeView({
   signatureByMailbox,
   seed,
   onQueueSend,
-  onSent,
 }: TgComposeViewProps) {
   const { t } = useTranslation();
-  const errorMessage = useApiErrorMessage();
+  const sendingRef = useRef(false);
+  const conflict = useRef<{ mailboxId: number; key: string } | null>(null);
 
   const [mailboxId, setMailboxId] = useState<number>(
     seed?.mailboxId || defaultMailboxId || bindings[0]?.mailbox_id || 0,
@@ -324,7 +329,7 @@ export function TgComposeView({
 
   const submitSend = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!mailboxId || sending) return;
+    if (!mailboxId || sendingRef.current) return;
     // Enforce the content policy of the mailbox actually being sent from
     // (binding policy, falling back to the tenant policy) — not the active
     // binding's policy (F-2d3d760efb).
@@ -337,7 +342,9 @@ export function TgComposeView({
     ) {
       setStatusMsg({
         kind: "err",
-        text: t("tg_app.send_disabled", { defaultValue: "当前策略不允许发送邮件" }),
+        text: t("tg_app.send_disabled", {
+          defaultValue: "当前策略不允许发送邮件",
+        }),
       });
       return;
     }
@@ -399,7 +406,10 @@ export function TgComposeView({
           : undefined,
     };
 
-    if (onQueueSend) {
+    sendingRef.current = true;
+    setSending(true);
+    setStatusMsg(null);
+    try {
       const restoreSeed: Omit<ComposeSeed, "nonce"> = {
         mailboxId,
         to,
@@ -413,54 +423,69 @@ export function TgComposeView({
         attachments: [...attachments],
         skipSignature: !includeSignature,
       };
-      try {
-        window.localStorage.removeItem(draftKey(mailboxId));
-      } catch {
-        // ignore
+      const previousKey =
+        conflict.current?.mailboxId === mailboxId
+          ? conflict.current.key
+          : undefined;
+      if (
+        previousKey &&
+        !(await confirmTelegramAction(
+          t("tg_app.queue_new_confirm", {
+            defaultValue:
+              "上次提交可能仍在处理。确认已核对网页版发送排期，并将当前内容作为新邮件发送？",
+          }),
+        ))
+      )
+        return;
+      const { row, recovered } = await enqueueTgMail(
+        mailboxId,
+        payload,
+        previousKey,
+      );
+      conflict.current = null;
+      if (recovered) {
+        onQueueSend({ mailboxId, payload, restoreSeed }, row, true);
+        setStatusMsg({
+          kind: "err",
+          text: t("tg_app.queue_recovered", {
+            defaultValue: "已查到上一次提交，请先核对状态，再决定是否另发。",
+          }),
+        });
+        return;
       }
-      setTo("");
-      setCc("");
-      setBcc("");
-      setSubject("");
-      setBody("");
-      setQuotedText("");
-      setInReplyTo("");
-      setReferences("");
-      setAttachments([]);
-      setDraftSavedHint(false);
-      onQueueSend({ mailboxId, payload, restoreSeed });
-      return;
-    }
-
-    setSending(true);
-    setStatusMsg(null);
-    try {
-      await sendTgMail(mailboxId, payload);
       hapticSuccess();
       try {
         window.localStorage.removeItem(draftKey(mailboxId));
       } catch {
-        // ignore
+        /* sandbox */
       }
-      setTo("");
-      setCc("");
-      setBcc("");
-      setSubject("");
-      setBody("");
-      setQuotedText("");
-      setInReplyTo("");
-      setReferences("");
-      setAttachments([]);
-      setDraftSavedHint(false);
-      setStatusMsg({
-        kind: "ok",
-        text: t("tg_app.sent_success", { defaultValue: "邮件已发送" }),
-      });
-      onSent();
-    } catch (err: unknown) {
+      onQueueSend({ mailboxId, payload, restoreSeed }, row, false);
+    } catch (error) {
       hapticError();
-      setStatusMsg({ kind: "err", text: errorMessage(err) });
+      if (error instanceof ChangedSubmissionError) {
+        conflict.current = { mailboxId, key: error.key };
+        setStatusMsg({
+          kind: "err",
+          text: t("tg_app.queue_changed", {
+            defaultValue:
+              "内容已更改，上次提交尚未确认。请先在网页版核对发送排期，确认后再另发。",
+          }),
+        });
+        return;
+      }
+      setStatusMsg({
+        kind: "err",
+        text:
+          error instanceof RangeError
+            ? t("tg_app.queue_too_large", {
+                defaultValue: "邮件内容过长，请缩短正文后重试。草稿已保留。",
+              })
+            : t("tg_app.queue_unconfirmed", {
+                defaultValue: "未确认入队，草稿已保留。重试时将先核对原提交。",
+              }),
+      });
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -517,6 +542,7 @@ export function TgComposeView({
   return (
     <form
       onSubmit={submitSend}
+      inert={sending}
       className={`space-y-3 p-3 ${hasNativeMainButton ? "pb-6" : "pb-24"}`}
     >
       <div className="flex items-center justify-between">

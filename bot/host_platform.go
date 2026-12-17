@@ -606,6 +606,15 @@ func (b *HostAPIBackend) doAPI(ctx context.Context, method, path string, reqBody
 		}
 	}
 	switch resp.Status {
+	case 409:
+		var result struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(rawResp, &result) == nil && result.Error.Code == "IDEMPOTENCY_CONFLICT" {
+			return resp.Status, errChangedSubmission
+		}
 	case 429:
 		return resp.Status, ErrQuotaExceeded
 	case 403:
@@ -1662,4 +1671,13 @@ func cloneAnyMap(src map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+var errChangedSubmission = errors.New("the submission key belongs to a different draft")
+
+// QueueMail forwards a staged attachment, submission or status lookup.
+func (b *HostAPIBackend) QueueMail(ctx context.Context, mailboxID int64, payload map[string]any) (json.RawMessage, int, error) {
+	var out json.RawMessage
+	status, err := b.doAPI(ctx, "POST", fmt.Sprintf("/api/plugin/v1/mailboxes/%d/send-queue", mailboxID), payload, &out)
+	return out, status, err
 }

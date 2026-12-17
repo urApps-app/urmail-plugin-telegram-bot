@@ -3,6 +3,7 @@ import {
   TG_API_BASE,
   getTgOpsStatus,
   authenticateMiniApp,
+  enqueueTgMail,
   setTgToken,
 } from "./tg-app-api";
 
@@ -24,10 +25,12 @@ describe("Mini App API transport", () => {
     document.cookie = "urmail_csrf=core-csrf; path=/";
     window.localStorage.setItem("urmail.session-token", "core-secret");
     const calls: Array<{ url: string; init: RequestInit }> = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      calls.push({ url: String(input), init: init ?? {} });
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    }) as typeof fetch;
+    globalThis.fetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init: init ?? {} });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    ) as typeof fetch;
 
     setTgToken("urmt_abc.def");
     await getTgOpsStatus();
@@ -52,7 +55,9 @@ describe("Mini App API transport", () => {
     const calls: string[] = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       calls.push(String(input));
-      return new Response(JSON.stringify({ token: "urmt_x.y" }), { status: 200 });
+      return new Response(JSON.stringify({ token: "urmt_x.y" }), {
+        status: 200,
+      });
     }) as typeof fetch;
     setTgToken("urmt_stale.tok");
     await authenticateMiniApp("auth_date=1&hash=h");
@@ -60,24 +65,167 @@ describe("Mini App API transport", () => {
   });
 
   it("parses both string and object error payloads", async () => {
-    globalThis.fetch = vi.fn(async () =>
-      new Response(JSON.stringify({ error: "BIND_TOKEN_INVALID" }), { status: 400 }),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: "BIND_TOKEN_INVALID" }), {
+          status: 400,
+        }),
     ) as typeof fetch;
     await expect(getTgOpsStatus()).rejects.toMatchObject({
       status: 400,
       code: "BIND_TOKEN_INVALID",
     });
 
-    globalThis.fetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({ error: { code: "AI_QUOTA_EXCEEDED", message: "Quota full" } }),
-        { status: 429 },
-      ),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: "AI_QUOTA_EXCEEDED", message: "Quota full" },
+          }),
+          { status: 429 },
+        ),
     ) as typeof fetch;
     await expect(getTgOpsStatus()).rejects.toMatchObject({
       status: 429,
       code: "AI_QUOTA_EXCEEDED",
       message: "Quota full",
     });
+  });
+
+  it("checks an unknown receipt before attempting another submit", async () => {
+    const calls: { action: string; key: string }[] = [];
+    const payload = {
+      to: ["bob@example.com"],
+      subject: "Hello",
+      body: "Message",
+    };
+    globalThis.fetch = vi.fn(async (_input, init) => {
+      const req = JSON.parse(String(init?.body));
+      calls.push(req);
+      if (req.action === "submit") throw new Error("response lost");
+      return Response.json({
+        id: 7,
+        key: req.key,
+        status: "sent",
+        server_time: "2026-12-15T00:00:10Z",
+        send_at: "2026-12-15T00:00:09Z",
+      });
+    });
+    await expect(enqueueTgMail(70, payload)).rejects.toThrow();
+    const result = await enqueueTgMail(70, { ...payload, body: "Local edits" });
+    expect(result.recovered).toBe(true);
+    expect(calls.map((c) => c.action)).toEqual(["submit", "query"]);
+    expect(calls[1].key).toBe(calls[0].key);
+    expect(localStorage.getItem("tg_queue_v1_70")).toBeNull();
+  });
+
+  it.each([true, false])(
+    "checks the earlier receipt before replacing a conflicted key (late receipt %s)",
+    async (late) => {
+      const payload = {
+        to: ["bob@example.com"],
+        subject: "draft",
+        body: "original",
+      };
+      const actions: string[] = [];
+      let earlier = "";
+      globalThis.fetch = vi.fn(async (_input, init) => {
+        const req = JSON.parse(String(init?.body));
+        actions.push(req.action);
+        const receipt = () =>
+          Response.json({
+            id: 8,
+            key: req.key,
+            status: "pending",
+            server_time: new Date().toISOString(),
+            send_at: new Date().toISOString(),
+          });
+        if (actions.length === 1) {
+          earlier = req.key;
+          return Response.json({ error: "MAIL_QUEUE_ERROR" }, { status: 503 });
+        }
+        if (req.action === "query")
+          return late && actions.length === 4
+            ? receipt()
+            : Response.json({ error: "NOT_FOUND" }, { status: 404 });
+        if (req.key === earlier)
+          return Response.json(
+            { error: "IDEMPOTENCY_CONFLICT" },
+            { status: 409 },
+          );
+        return receipt();
+      });
+      await expect(enqueueTgMail(77, payload)).rejects.toMatchObject({
+        status: 503,
+      });
+      payload.body = "edited";
+      await expect(enqueueTgMail(77, payload)).rejects.toMatchObject({
+        key: earlier,
+      });
+      expect(actions).toEqual(["submit", "query", "submit"]);
+      expect(localStorage.getItem("tg_queue_v1_77")).toBe(earlier);
+      const result = await enqueueTgMail(77, payload, earlier);
+      expect(result.recovered).toBe(late);
+      expect(result.row.key === earlier).toBe(late);
+      expect(actions.slice(3)).toEqual(late ? ["query"] : ["query", "submit"]);
+      expect(localStorage.getItem("tg_queue_v1_77")).toBeNull();
+    },
+  );
+  it.each([[5], [4, 4], Array(10).fill(1)])(
+    "uses bounded chunks for %j MiB uploads",
+    async (...sizes: number[]) => {
+      const attachments = sizes.map((size, i) => ({
+        filename: "file" + i,
+        content_type: "application/octet-stream",
+        content_base64: "A".repeat(4 * Math.ceil((size * 1024 * 1024) / 3)),
+      }));
+      const commands: string[] = [];
+      globalThis.fetch = vi.fn(async (_input, init) => {
+        const body = String(init?.body);
+        if (body.length > 530000) throw new Error("oversized bridge message");
+        const request = JSON.parse(body);
+        commands.push(request.action);
+        if (request.action === "stage")
+          return Response.json({ part_id: "0".repeat(64) });
+        if (request.parts.length !== sizes.length || request.attachments)
+          throw new Error("incorrect attachment references");
+        return Response.json({
+          id: 7,
+          key: request.key,
+          status: "pending",
+          server_time: "2026-12-15T00:00:00Z",
+          send_at: "2026-12-15T00:00:05Z",
+        });
+      });
+      const payload = {
+        to: ["bob@example.com"],
+        subject: "Hello",
+        body: "中文",
+        attachments,
+      };
+      const receipt = await enqueueTgMail(72, payload);
+      expect(receipt.recovered).toBe(false);
+      expect(commands.at(-1)).toBe("submit");
+      expect(commands.filter((a) => a === "stage")).toHaveLength(
+        attachments.reduce(
+          (total, a) => total + Math.ceil(a.content_base64.length / 524288),
+          0,
+        ),
+      );
+    },
+  );
+  it("rejects an oversized UTF-8 message before staging", async () => {
+    globalThis.fetch = vi.fn();
+    await expect(
+      enqueueTgMail(71, {
+        to: ["bob@example.com"],
+        subject: "Hello",
+        body: "邮".repeat(3 * 1024 * 1024),
+        attachments: [
+          { filename: "x", content_type: "text/plain", content_base64: "QQ==" },
+        ],
+      }),
+    ).rejects.toThrow("MAILBOX_MESSAGE_TOO_LARGE");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

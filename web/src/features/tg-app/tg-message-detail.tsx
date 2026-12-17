@@ -11,7 +11,6 @@ import {
   Image as ImageIcon,
   Mail,
   MailOpen,
-  PenSquare,
   Reply,
   ReplyAll,
   ShieldAlert,
@@ -19,6 +18,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
+import { isSandboxedMiniApp } from "./public-app-bridge";
 import { Button } from "@/components/ui/button";
 import {
   confirmTelegramAction,
@@ -58,7 +58,6 @@ export interface TgMessageDetailViewProps {
   onLoadRemoteImages: () => void;
   onTrustSender?: (email: string) => Promise<void>;
   onMoveToFolder?: (targetFolder: string) => Promise<void>;
-  onContinueDraft?: () => void;
   summaryText: string | null;
   summaryLoading: boolean;
   actionBusy: boolean;
@@ -86,7 +85,6 @@ export function TgMessageDetailView({
   onLoadRemoteImages,
   onTrustSender,
   onMoveToFolder,
-  onContinueDraft,
   summaryText,
   summaryLoading,
   actionBusy,
@@ -667,27 +665,41 @@ export function TgMessageDetailView({
           style={{
             paddingBottom: `calc(0.5rem + ${TG_SAFE_BOTTOM})`,
           }}
-          className="fixed bottom-0 left-0 right-0 z-20 mx-auto flex max-w-xl gap-2 border-t border-border/60 bg-[var(--tg-theme-header-bg-color,hsl(var(--background)))] px-3 pt-2"
+          className={`${isDraft ? "sticky mt-auto" : "fixed"} bottom-0 left-0 right-0 z-20 mx-auto flex w-full max-w-xl gap-2 border-t border-border/60 bg-[var(--tg-theme-header-bg-color,hsl(var(--background)))] px-3 pt-2`}
         >
-          {isDraft && onContinueDraft ? (
-            <Button
-              type="button"
-              size="sm"
-              className="h-9 flex-1 rounded-xl text-xs font-medium"
-              style={{
-                backgroundColor:
-                  "var(--tg-theme-button-color, hsl(var(--primary)))",
-                color:
-                  "var(--tg-theme-button-text-color, hsl(var(--primary-foreground)))",
-              }}
-              onClick={() => {
-                hapticSelection();
-                onContinueDraft();
-              }}
-            >
-              <PenSquare className="mr-1.5 h-3.5 w-3.5" />
-              {t("tg_app.continue_draft", { defaultValue: "继续编辑草稿" })}
-            </Button>
+          {isDraft ? (
+            <div className="w-full space-y-1 text-xs leading-5">
+              <p>
+                {t("tg_app.draft_webmail", {
+                  defaultValue:
+                    "请先在网页版邮箱核对发送排期，再到草稿箱编辑完整邮件，以保留密送、附件和会话信息。",
+                })}
+              </p>
+              {isSandboxedMiniApp() ? (
+                <label className="block">
+                  {t("tg_app.draft_copy", {
+                    defaultValue: "长按复制邮箱地址，在浏览器中打开",
+                  })}
+                  <input
+                    readOnly
+                    onFocus={(event) => event.currentTarget.select()}
+                    className="block w-full select-all bg-transparent text-primary"
+                    value={
+                      new URL("/workspace/mail", window.location.href).href
+                    }
+                  />
+                </label>
+              ) : (
+                <a
+                  className="block text-primary underline"
+                  href="/workspace/mail"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t("tg_app.draft_open", { defaultValue: "打开网页版邮箱" })}
+                </a>
+              )}
+            </div>
           ) : (
             <>
               <Button

@@ -791,3 +791,121 @@ func TestWASMPluginLifecycle_BestEffortDeleteWebhook(t *testing.T) {
 		t.Fatalf("expected 2 deleteWebhook calls after OnUninstall, got %d", deleteCalls)
 	}
 }
+
+func TestUnifiedInboxContinuationAndUnavailableSources(t *testing.T) {
+	ctx := context.Background()
+	plat := newMockHostPlatform()
+	const token = "123456:TEST_TOKEN"
+	broken := map[int]bool{}
+	generation := 11
+	total := 127
+	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		result := func(v any) (bot.HostAPICallResponse, error) {
+			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(v)}, nil
+		}
+		if strings.HasPrefix(req.Path, "/api/plugin/v1/links") {
+			var links []map[string]any
+			for _, id := range []int{9, 8} {
+				links = append(links, map[string]any{"id": id + 10, "mailbox_id": id, "plugin_id": "telegram-bot", "email": strconv.Itoa(id) + "@example.org", "external_subject": "1001", "external_chat_id": "1001", "delegated_scopes": []string{"mail:read", "mail:send"}, "content_policy": "allow_send"})
+			}
+			return result(map[string]any{"links": links})
+		}
+		u, _ := url.Parse(req.Path)
+		if strings.HasSuffix(u.Path, "/messages") {
+			id, _ := strconv.Atoi(strings.Split(u.Path, "/")[5])
+			if broken[id] {
+				return bot.HostAPICallResponse{Status: 503}, nil
+			}
+			limit, _ := strconv.Atoi(u.Query().Get("limit"))
+			offset, _ := strconv.Atoi(u.Query().Get("offset"))
+			if limit > 51 || limit <= 0 {
+				t.Fatalf("unbounded fetch %v", req.Path)
+			}
+			var messages []map[string]any
+			for i := offset; i < min(total, offset+limit); i++ {
+				messages = append(messages, map[string]any{"uid": total - i, "uid_validity": generation, "received_at": time.Unix(1700000000-int64(i), 0).UTC()})
+			}
+			return result(map[string]any{"total": total, "has_more": offset+len(messages) < total, "messages": messages})
+		}
+		return result(map[string]any{"ok": true})
+	}
+	app, err := bot.NewWASMPlugin(plat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.OnConfigChanged(ctx, []byte(`{"bot_token":"123456:TEST_TOKEN","mode":"webhook","content_policy":"allow_send"}`)); err != nil {
+		t.Fatal(err)
+	}
+	initData := signTestInitData(token, bot.TelegramWebAppUser{ID: 1001, Username: "alice", LanguageCode: "en"}, plat.nowUnix)
+	auth := app.HandleHTTP(ctx, bot.PluginHTTPRequest{Method: "POST", Path: "/app/api/auth", BodyB64: b64JSON(map[string]any{"init_data": initData})})
+	var session struct{ Token string }
+	raw, _ := base64.StdEncoding.DecodeString(auth.BodyB64)
+	if err = json.Unmarshal(raw, &session); err != nil || session.Token == "" {
+		t.Fatalf("auth: %s", raw)
+	}
+	type page struct {
+		Messages []struct {
+			MailboxID   int64 `json:"mailbox_id"`
+			UID         int64
+			UIDValidity uint32 `json:"uid_validity"`
+		}
+		Next   string  `json:"next_cursor"`
+		Failed []int64 `json:"failed_mailboxes"`
+	}
+	read := func(query string, status int) page {
+		t.Helper()
+		r := app.HandleHTTP(ctx, bot.PluginHTTPRequest{Method: "GET", Path: "/app/api/messages/unified", Query: "access_token=" + url.QueryEscape(session.Token) + "&limit=50&" + query})
+		var p page
+		raw, _ := base64.StdEncoding.DecodeString(r.BodyB64)
+		if r.Status != status || json.Unmarshal(raw, &p) != nil {
+			t.Fatalf("unexpected %d: %.120s", r.Status, raw)
+		}
+		return p
+	}
+	p := read("", 200)
+	cursor := "cursor=" + p.Next
+	seen := map[[2]int64]bool{}
+	for {
+		for _, m := range p.Messages {
+			key := [2]int64{m.MailboxID, m.UID}
+			if seen[key] || m.UIDValidity != 11 {
+				t.Fatalf("duplicate or unscoped: %+v", m)
+			}
+			seen[key] = true
+		}
+		if p.Next == "" {
+			break
+		}
+		p = read("cursor="+p.Next, 200)
+	}
+	if len(seen) != total*2 {
+		t.Fatalf("got %d items", len(seen))
+	}
+	read(cursor+"&q=other", 409)
+	generation++
+	read(cursor, 409)
+	generation--
+	total++
+	read(cursor, 409)
+	broken[9] = true
+	p = read("", 200)
+	if len(p.Failed) != 1 || p.Failed[0] != 9 || len(p.Messages) != 50 || p.Next != "" {
+		t.Fatalf("partial page: %+v", p)
+	}
+	broken[8] = true
+	read("", 502)
+}
+
+func TestQueueMailDistinguishesChangedSubmissionFromUncertainSave(t *testing.T) {
+	plat := newMockHostPlatform()
+	backend := bot.NewHostAPIBackend(plat)
+	for _, code := range []string{"IDEMPOTENCY_CONFLICT", "DRAFT_SAVE_UNCERTAIN"} {
+		plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+			return bot.HostAPICallResponse{Status: 409, BodyB64: b64JSON(map[string]any{"error": map[string]string{"code": code}})}, nil
+		}
+		_, status, err := backend.QueueMail(t.Context(), 42, map[string]any{"action": "submit", "key": "draft-change-test"})
+		if status != 409 || err == nil || (code == "IDEMPOTENCY_CONFLICT") != strings.Contains(err.Error(), "different draft") {
+			t.Fatalf("unexpected conflict classification for %s: %v", code, err)
+		}
+	}
+}

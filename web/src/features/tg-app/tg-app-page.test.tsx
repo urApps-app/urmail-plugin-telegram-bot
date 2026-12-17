@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TgAppPage } from "./tg-app-page";
+import * as bridge from "./public-app-bridge";
 
 const sdkMocks = vi.hoisted(() => ({
   loadTelegramSDK: vi.fn(),
@@ -67,6 +68,7 @@ describe("TgAppPage", () => {
   afterEach(() => {
     cleanup();
     globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -656,253 +658,324 @@ describe("TgAppPage", () => {
     });
   });
 
-  it("supports starred filter, trust sender, move folder, settings sync, draft editing, and 5s undo send", async () => {
-    const requestedUrls: string[] = [];
-    const prefPatches: unknown[] = [];
-    const moveCalls: unknown[] = [];
-    const sendCalls: unknown[] = [];
-    let allowAllImages = false;
-    let trustedSenders: string[] = [];
+  it.each([false, true])(
+    "supports filtering, moving, settings, safe draft handoff and undo (sandbox %s)",
+    async (sandbox) => {
+      vi.spyOn(bridge, "isSandboxedMiniApp").mockReturnValue(sandbox);
+      const requestedUrls: string[] = [];
+      const prefPatches: unknown[] = [];
+      const moveCalls: unknown[] = [];
+      const sendCalls: unknown[] = [];
+      let allowAllImages = false;
+      let trustedSenders: string[] = [];
 
-    const fetchMock = vi.fn(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = apiPath(input);
-        requestedUrls.push(url);
-        if (url === "/_plugin/telegram-bot/app/api/auth") {
-          return new Response(
-            JSON.stringify({
-              token: "urmt_test_token",
-              expires_at: "2026-12-05T17:00:00Z",
-              telegram_user: { id: 5131924767, username: "tiger" },
-              bindings: [
-                {
-                  id: 10,
-                  tenant_id: 1,
-                  mailbox_id: 1,
-                  mailbox_address: "alice@example.com",
-                  telegram_chat_id: 5131924767,
-                  locale: "zh-CN",
-                  is_default: true,
-                  notify_enabled: true,
-                  auto_summary_on_match: false,
-                },
-              ],
-              ops_authorized: false,
-            }),
-            { status: 200 },
-          );
-        }
-        if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/preferences") {
-          if (init?.method === "PATCH") {
-            const patch = JSON.parse(String(init.body)) as {
-              allow_all_remote_images?: boolean;
-              add_trusted_sender?: string;
-              remove_trusted_sender?: string;
-            };
-            prefPatches.push(patch);
-            if (typeof patch.allow_all_remote_images === "boolean") {
-              allowAllImages = patch.allow_all_remote_images;
-            }
-            if (patch.add_trusted_sender) {
-              trustedSenders = [...trustedSenders, patch.add_trusted_sender];
-            }
-            if (patch.remove_trusted_sender) {
-              trustedSenders = trustedSenders.filter(
-                (s) => s !== patch.remove_trusted_sender,
-              );
-            }
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = apiPath(input);
+          requestedUrls.push(url);
+          if (url === "/_plugin/telegram-bot/app/api/auth") {
+            return new Response(
+              JSON.stringify({
+                token: "urmt_test_token",
+                expires_at: "2026-12-05T17:00:00Z",
+                telegram_user: { id: 5131924767, username: "tiger" },
+                bindings: [
+                  {
+                    id: 10,
+                    tenant_id: 1,
+                    mailbox_id: 1,
+                    mailbox_address: "alice@example.com",
+                    telegram_chat_id: 5131924767,
+                    locale: "zh-CN",
+                    is_default: true,
+                    notify_enabled: true,
+                    auto_summary_on_match: false,
+                  },
+                ],
+                ops_authorized: false,
+              }),
+              { status: 200 },
+            );
           }
-          return new Response(
-            JSON.stringify({
-              allow_all_remote_images: allowAllImages,
-              trusted_image_senders: trustedSenders,
-              signature_text: "Best,\nTiger",
-              quota_used_bytes: 1024 * 1024,
-              quota_limit_bytes: 10 * 1024 * 1024,
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.includes("/folders")) {
-          return new Response(
-            JSON.stringify({
-              folders: [
-                { name: "INBOX", unseen: 1 },
-                { name: "Drafts", flags: ["\\Drafts"], unseen: 0 },
-                { name: "Work", unseen: 0 },
-              ],
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.includes("/messages/101/move")) {
-          moveCalls.push(JSON.parse(String(init?.body)));
-          return new Response(JSON.stringify({ status: "ok" }), {
-            status: 200,
-          });
-        }
-        if (url.includes("/messages/101")) {
-          return new Response(
-            JSON.stringify({
-              tenant_id: 1,
-              mailbox_id: 1,
-              folder: "INBOX",
-              uid: 101,
-              uid_validity: 1,
-              subject: "Newsletter",
-              from: [{ name: "News", email: "news@example.com" }],
-              to: [{ email: "alice@example.com" }],
-              text: "Plain news",
-              html: "<p>Hello</p>",
-              has_remote_images: true,
-              remote_images_loaded: false,
-              unread: false,
-              flagged: false,
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.includes("/messages/401")) {
-          return new Response(
-            JSON.stringify({
-              tenant_id: 1,
-              mailbox_id: 1,
-              folder: "Drafts",
-              uid: 401,
-              uid_validity: 1,
-              subject: "Draft Subject",
-              from: [{ email: "alice@example.com" }],
-              to: [{ email: "friend@example.com" }],
-              text: "Draft body text",
-              unread: false,
-              flagged: false,
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.includes("folder=Drafts")) {
+          if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/preferences") {
+            if (init?.method === "PATCH") {
+              const patch = JSON.parse(String(init.body)) as {
+                allow_all_remote_images?: boolean;
+                add_trusted_sender?: string;
+                remove_trusted_sender?: string;
+              };
+              prefPatches.push(patch);
+              if (typeof patch.allow_all_remote_images === "boolean") {
+                allowAllImages = patch.allow_all_remote_images;
+              }
+              if (patch.add_trusted_sender) {
+                trustedSenders = [...trustedSenders, patch.add_trusted_sender];
+              }
+              if (patch.remove_trusted_sender) {
+                trustedSenders = trustedSenders.filter(
+                  (s) => s !== patch.remove_trusted_sender,
+                );
+              }
+            }
+            return new Response(
+              JSON.stringify({
+                allow_all_remote_images: allowAllImages,
+                trusted_image_senders: trustedSenders,
+                signature_text: "Best,\nTiger",
+                quota_used_bytes: 1024 * 1024,
+                quota_limit_bytes: 10 * 1024 * 1024,
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("/folders")) {
+            return new Response(
+              JSON.stringify({
+                folders: [
+                  { name: "INBOX", unseen: 1 },
+                  { name: "Drafts", flags: ["\\Drafts"], unseen: 0 },
+                  { name: "Work", unseen: 0 },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("/messages/101/move")) {
+            moveCalls.push(JSON.parse(String(init?.body)));
+            return new Response(JSON.stringify({ status: "ok" }), {
+              status: 200,
+            });
+          }
+          if (url.includes("/messages/101")) {
+            return new Response(
+              JSON.stringify({
+                tenant_id: 1,
+                mailbox_id: 1,
+                folder: "INBOX",
+                uid: 101,
+                uid_validity: 1,
+                subject: "Newsletter",
+                from: [{ name: "News", email: "news@example.com" }],
+                to: [{ email: "alice@example.com" }],
+                text: "Plain news",
+                html: "<p>Hello</p>",
+                has_remote_images: true,
+                remote_images_loaded: false,
+                unread: false,
+                flagged: false,
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("/messages/401")) {
+            return new Response(
+              JSON.stringify({
+                tenant_id: 1,
+                mailbox_id: 1,
+                folder: "Drafts",
+                uid: 401,
+                uid_validity: 1,
+                subject: "Draft Subject",
+                from: [{ email: "alice@example.com" }],
+                to: [{ email: "friend@example.com" }],
+                text: "Draft body text",
+                attachments: [
+                  {
+                    part_id: "1",
+                    filename: "draft.pdf",
+                    size_bytes: 12,
+                    content_type: "application/pdf",
+                  },
+                ],
+                unread: false,
+                flagged: false,
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes("folder=Drafts")) {
+            return new Response(
+              JSON.stringify({
+                mailbox_id: 1,
+                mailbox_address: "alice@example.com",
+                folder: "Drafts",
+                total: 1,
+                has_more: false,
+                messages: [
+                  {
+                    uid: 401,
+                    subject: "Draft Subject",
+                    from: "alice@example.com",
+                    to: "friend@example.com",
+                    unread: false,
+                    flagged: false,
+                    has_attachments: false,
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.endsWith("/send-queue")) {
+            const { action, key } = JSON.parse(String(init?.body));
+            if (action === "list")
+              return Response.json({
+                items: [
+                  {
+                    id: 74,
+                    key: "failed-key",
+                    status: "failed",
+                    last_error: "COMPOSE_HOOK_REJECTED",
+                    server_time: new Date().toISOString(),
+                    send_at: new Date().toISOString(),
+                  },
+                  {
+                    id: 75,
+                    key: "draft-key",
+                    status: "pending",
+                    draft_folder: "Drafts",
+                    draft_uid: 401,
+                    draft_uidvalidity: 1,
+                    server_time: new Date().toISOString(),
+                    send_at: new Date(Date.now() + 60000).toISOString(),
+                  },
+                ],
+              });
+            return Response.json({
+              id: 1,
+              key,
+              status: action === "cancel" ? "cancelled" : "pending",
+              cancelled: action === "cancel",
+              server_time: new Date().toISOString(),
+              send_at: new Date(Date.now() + 5000).toISOString(),
+            });
+          }
+          if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/send") {
+            sendCalls.push(JSON.parse(String(init?.body)));
+            return new Response(JSON.stringify({ status: "ok" }), {
+              status: 200,
+            });
+          }
+          if (url.includes("/contacts")) {
+            return new Response(JSON.stringify({ contacts: [] }), {
+              status: 200,
+            });
+          }
           return new Response(
             JSON.stringify({
               mailbox_id: 1,
               mailbox_address: "alice@example.com",
-              folder: "Drafts",
+              folder: "INBOX",
               total: 1,
               has_more: false,
               messages: [
                 {
-                  uid: 401,
-                  subject: "Draft Subject",
-                  from: "alice@example.com",
-                  to: "friend@example.com",
-                  unread: false,
-                  flagged: false,
+                  uid: 101,
+                  subject: "Newsletter",
+                  from: "News <news@example.com>",
+                  unread: true,
+                  flagged: true,
                   has_attachments: false,
                 },
               ],
             }),
             { status: 200 },
           );
-        }
-        if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/send") {
-          sendCalls.push(JSON.parse(String(init?.body)));
-          return new Response(JSON.stringify({ status: "ok" }), {
-            status: 200,
-          });
-        }
-        if (url.includes("/contacts")) {
-          return new Response(JSON.stringify({ contacts: [] }), {
-            status: 200,
-          });
-        }
-        return new Response(
-          JSON.stringify({
-            mailbox_id: 1,
-            mailbox_address: "alice@example.com",
-            folder: "INBOX",
-            total: 1,
-            has_more: false,
-            messages: [
-              {
-                uid: 101,
-                subject: "Newsletter",
-                from: "News <news@example.com>",
-                unread: true,
-                flagged: true,
-                has_attachments: false,
-              },
-            ],
-          }),
-          { status: 200 },
+        },
+      );
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      render(<TgAppPage />);
+      await screen.findByText("Newsletter");
+
+      // 1. Starred filter triggers starred_only=true
+      fireEvent.click(screen.getByRole("button", { name: "星标" }));
+      await waitFor(() => {
+        expect(requestedUrls.some((u) => u.includes("starred_only=true"))).toBe(
+          true,
         );
-      },
-    );
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    render(<TgAppPage />);
-    await screen.findByText("Newsletter");
-
-    // 1. Starred filter triggers starred_only=true
-    fireEvent.click(screen.getByRole("button", { name: "星标" }));
-    await waitFor(() => {
-      expect(requestedUrls.some((u) => u.includes("starred_only=true"))).toBe(
-        true,
-      );
-    });
-
-    // 2. Open message -> Trust sender & Move to folder
-    fireEvent.click(screen.getByText("Newsletter"));
-    await screen.findByText("信任发件人");
-    fireEvent.click(screen.getByRole("button", { name: "信任发件人" }));
-    await waitFor(() => {
-      expect(prefPatches).toContainEqual({
-        add_trusted_sender: "news@example.com",
       });
-    });
 
-    fireEvent.click(screen.getByRole("button", { name: "移动" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Work" }));
-    await waitFor(() => {
-      expect(moveCalls).toEqual([{ folder: "INBOX", target_folder: "Work" }]);
-    });
+      // 2. Open message -> Trust sender & Move to folder
+      fireEvent.click(screen.getByText("Newsletter"));
+      await screen.findByText("信任发件人");
+      fireEvent.click(screen.getByRole("button", { name: "信任发件人" }));
+      await waitFor(() => {
+        expect(prefPatches).toContainEqual({
+          add_trusted_sender: "news@example.com",
+        });
+      });
 
-    // 3. Drafts -> Continue editing draft
-    fireEvent.click(screen.getByRole("button", { name: "草稿" }));
-    fireEvent.click(await screen.findByText("Draft Subject"));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "继续编辑草稿" }),
-    );
-    await waitFor(() => {
-      const toInput = document.querySelector(
-        'input[value="friend@example.com"]',
+      fireEvent.click(screen.getByRole("button", { name: "移动" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Work" }));
+      await waitFor(() => {
+        expect(moveCalls).toEqual([{ folder: "INBOX", target_folder: "Work" }]);
+      });
+
+      // 3. A server draft has no reliable Bcc, thread or scheduling state.
+      expect(
+        await screen.findByText("发送被策略拒绝，请检查网页版草稿箱"),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "隐藏状态" }));
+      fireEvent.click(screen.getByRole("button", { name: "草稿" }));
+      fireEvent.click(await screen.findByText("Draft Subject"));
+      if (sandbox) {
+        expect(
+          await screen.findByDisplayValue(
+            window.location.origin + "/workspace/mail",
+          ),
+        ).toBeTruthy();
+        expect(
+          screen.queryByRole("link", { name: "打开网页版邮箱" }),
+        ).toBeNull();
+      } else {
+        const handoff = await screen.findByRole("link", {
+          name: "打开网页版邮箱",
+        });
+        expect(handoff.getAttribute("href")).toBe("/workspace/mail");
+      }
+      expect(screen.getByText(/核对发送排期/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "发送邮件" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "继续编辑草稿" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "回复" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "返回" }));
+      fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+      expect(screen.queryByDisplayValue("friend@example.com")).toBeNull();
+      fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+        target: { value: "friend@example.com" },
+      });
+      fireEvent.change(screen.getByPlaceholderText("输入邮件正文..."), {
+        target: { value: "Separate message" },
+      });
+
+      // 4. Send triggers 5s undo banner; clicking Undo restores compose without calling /send
+      fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+      await waitFor(() =>
+        expect(screen.getAllByRole("button", { name: "撤销" })).toHaveLength(2),
       );
-      expect(toInput).toBeTruthy();
-    });
+      fireEvent.click(screen.getAllByRole("button", { name: "撤销" })[0]);
+      await waitFor(() => {
+        const toInput = document.querySelector(
+          'input[value="friend@example.com"]',
+        );
+        expect(toInput).toBeTruthy();
+      });
+      expect(sendCalls.length).toBe(0);
 
-    // 4. Send triggers 5s undo banner; clicking Undo restores compose without calling /send
-    fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
-    await screen.findByText("邮件将在 5 秒后发送");
-    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
-    await waitFor(() => {
-      const toInput = document.querySelector(
-        'input[value="friend@example.com"]',
+      // 5. Settings -> toggle Webmail-synced remote images & general auto-mark-read
+      fireEvent.click(screen.getByRole("button", { name: "设置" }));
+      const remoteToggle = await screen.findByLabelText("默认自动加载远程图片");
+      fireEvent.click(remoteToggle);
+      await waitFor(() => {
+        expect(prefPatches).toContainEqual({ allow_all_remote_images: true });
+      });
+      const autoReadToggle = screen.getByLabelText("打开邮件自动标为已读");
+      fireEvent.click(autoReadToggle);
+      expect(window.localStorage.getItem("urmail_tg_app_prefs_v1")).toContain(
+        '"autoMarkRead":false',
       );
-      expect(toInput).toBeTruthy();
-    });
-    expect(sendCalls.length).toBe(0);
-
-    // 5. Settings -> toggle Webmail-synced remote images & general auto-mark-read
-    fireEvent.click(screen.getByRole("button", { name: "设置" }));
-    const remoteToggle = await screen.findByLabelText("默认自动加载远程图片");
-    fireEvent.click(remoteToggle);
-    await waitFor(() => {
-      expect(prefPatches).toContainEqual({ allow_all_remote_images: true });
-    });
-    const autoReadToggle = screen.getByLabelText("打开邮件自动标为已读");
-    fireEvent.click(autoReadToggle);
-    expect(window.localStorage.getItem("urmail_tg_app_prefs_v1")).toContain(
-      '"autoMarkRead":false',
-    );
-  });
+    },
+  );
 
   it("hides bottom nav and anchors opaque reply footer at bottom-0 in detail view, and hides duplicate back button when native BackButton exists", async () => {
     let backCallback: (() => void) | undefined;
@@ -948,7 +1021,9 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")) {
+      if (
+        url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")
+      ) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -970,7 +1045,9 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages/99")) {
+      if (
+        url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages/99")
+      ) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -1086,7 +1163,9 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")) {
+      if (
+        url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")
+      ) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -1144,7 +1223,9 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")) {
+      if (
+        url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages?")
+      ) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -1166,7 +1247,9 @@ describe("TgAppPage", () => {
           { status: 200 },
         );
       }
-      if (url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages/77")) {
+      if (
+        url.startsWith("/_plugin/telegram-bot/app/api/mailboxes/1/messages/77")
+      ) {
         return new Response(
           JSON.stringify({
             mailbox_id: 1,
@@ -1226,5 +1309,185 @@ describe("TgAppPage", () => {
     await waitFor(() => {
       expect(iframe.style.height).toBe("1416px");
     });
+  });
+  it("checks recovery on a send failure", async () => {
+    let attempts = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = apiPath(input);
+      if (url.endsWith("/auth"))
+        return Response.json({
+          token: "fake",
+          telegram_user: { id: 1 },
+          content_policy: "allow_send",
+          bindings: [
+            {
+              mailbox_id: 1,
+              mailbox_address: "alice@example.com",
+              is_default: true,
+              content_policy: "allow_send",
+              delegated_scopes: ["mail:read", "mail:send"],
+            },
+          ],
+        });
+      if (url.endsWith("/send-queue")) {
+        attempts++;
+        return Response.json({ error: "INVALID_PARAMS" }, { status: 400 });
+      }
+      return Response.json({
+        messages: [],
+        folders: [{ name: "INBOX" }],
+        contacts: [],
+      });
+    }) as unknown as typeof fetch;
+    render(<TgAppPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+      target: { value: "bob@example.com" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("输入邮件正文..."), {
+      target: { value: "review draft body" },
+    });
+    await screen.findByText("草稿已自动保存");
+    expect(localStorage.getItem("urmail_tg_compose_draft_v1_1")).toContain(
+      "review draft body",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+    await screen.findByText(/未确认入队/);
+    expect(attempts).toBeGreaterThan(0);
+    expect(localStorage.getItem("urmail_tg_compose_draft_v1_1")).toContain(
+      "review draft body",
+    );
+    expect(
+      (screen.getByPlaceholderText("输入邮件正文...") as HTMLTextAreaElement)
+        .value,
+    ).toBe("review draft body");
+  }, 10000);
+
+  it("requires confirmation after an edited submission conflicts and rechecks for a late receipt", async () => {
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = apiPath(input);
+        if (url.endsWith("/auth"))
+          return Response.json({
+            token: "fixture",
+            telegram_user: { id: 1 },
+            content_policy: "allow_send",
+            bindings: [
+              {
+                mailbox_id: 85,
+                mailbox_address: "alice@example.com",
+                is_default: true,
+                content_policy: "allow_send",
+                delegated_scopes: ["mail:read", "mail:send"],
+              },
+            ],
+          });
+        if (url.endsWith("/send-queue")) {
+          const { action, key } = JSON.parse(String(init?.body));
+          if (action === "list") return Response.json({ items: [] });
+          calls.push(action);
+          if (calls.length === 1)
+            return Response.json(
+              { error: "MAIL_QUEUE_ERROR" },
+              { status: 503 },
+            );
+          if (calls.length === 2)
+            return Response.json({ error: "NOT_FOUND" }, { status: 404 });
+          if (calls.length === 3)
+            return Response.json(
+              { error: "IDEMPOTENCY_CONFLICT" },
+              { status: 409 },
+            );
+          return Response.json({
+            id: 80,
+            key,
+            status: "sent",
+            send_at: new Date().toISOString(),
+            server_time: new Date().toISOString(),
+          });
+        }
+        return Response.json({
+          messages: [],
+          folders: [{ name: "INBOX" }],
+          contacts: [],
+        });
+      },
+    ) as unknown as typeof fetch;
+    render(<TgAppPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+      target: { value: "friend@example.com" },
+    });
+    const body = screen.getByPlaceholderText("输入邮件正文...");
+    const send = () =>
+      fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+    fireEvent.change(body, { target: { value: "initial" } });
+    send();
+    await screen.findByText(/未确认入队/);
+    fireEvent.change(body, { target: { value: "edited" } });
+    send();
+    await screen.findByText(/内容已更改/);
+    expect(calls).toEqual(["submit", "query", "submit"]);
+    sdkMocks.confirmTelegramAction.mockResolvedValueOnce(false);
+    await act(async () => {
+      send();
+    });
+    expect(sdkMocks.confirmTelegramAction).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(3);
+    send();
+    await screen.findByText(/已查到上一次提交/);
+    expect(calls).toEqual(["submit", "query", "submit", "query"]);
+    expect(screen.getByDisplayValue("edited")).toBeTruthy();
+  });
+
+  it("checks touch cancellation", async () => {
+    const writes: string[] = [];
+    globalThis.fetch = vi.fn(
+      async (input: RequestInfo | URL, init: RequestInit) => {
+        const url = apiPath(input);
+        if (url.endsWith("/auth"))
+          return Response.json({
+            token: "fake",
+            telegram_user: { id: 1 },
+            content_policy: "allow_send",
+            bindings: [
+              {
+                mailbox_id: 1,
+                mailbox_address: "alice@example.com",
+                is_default: true,
+                content_policy: "allow_send",
+                delegated_scopes: ["mail:read", "mail:write", "mail:send"],
+              },
+            ],
+          });
+        if (init?.method === "POST" && !url.endsWith("/send-queue"))
+          writes.push(String(init.body));
+        return Response.json({
+          messages: [
+            {
+              uid: 1,
+              subject: "Review message",
+              from: "test@example.org",
+              unread: true,
+            },
+          ],
+          total: 1,
+          folders: [{ name: "INBOX" }],
+          contacts: [],
+        });
+      },
+    ) as unknown as typeof fetch;
+    render(<TgAppPage />);
+    const row = (await screen.findByText("Review message")).closest(
+      '[role="button"]',
+    ) as HTMLElement;
+    fireEvent.touchStart(row, { touches: [{ clientX: 200, clientY: 100 }] });
+    fireEvent.touchMove(row, { touches: [{ clientX: 105, clientY: 100 }] });
+    expect(row.style.transform).toBe("translateX(-95px)");
+    fireEvent.touchCancel(row);
+    await act(async () => {});
+
+    expect(writes.length).toBe(0);
   });
 });

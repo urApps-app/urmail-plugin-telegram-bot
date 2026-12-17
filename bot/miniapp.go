@@ -578,73 +578,139 @@ func (h *MiniAppHandler) handleUnifiedMessages(ctx context.Context, req PluginHT
 	if err != nil {
 		return mapBackendError(err)
 	}
-	type unifiedEntry struct {
-		item   map[string]any
-		sortAt time.Time
-		uid    int64
+	type source struct {
+		binding  MailboxBinding
+		messages []HostMailSummary
 	}
-	var all []unifiedEntry
+	sort.Slice(bindings, func(i, j int) bool { return bindings[i].MailboxID < bindings[j].MailboxID })
+	var scope []int64
+	for _, b := range bindings {
+		if HasDelegatedScope(b.DelegatedScopes, ScopeMailRead) {
+			scope = append(scope, b.ID, b.MailboxID)
+		}
+	}
+	scoped, _ := json.Marshal([]any{claims.TelegramUserID, folder, searchQ, unreadOnly, starredOnly, scope})
+	hash := sha256.Sum256(scoped)
+	type position struct {
+		Offset   int    `json:"o"`
+		UID      int64  `json:"u"`
+		Validity uint32 `json:"v"`
+		Total    int    `json:"t"`
+	}
+	type continuation struct {
+		Scope     string             `json:"s"`
+		Positions map[int64]position `json:"p"`
+	}
+	cursor := continuation{Scope: hex.EncodeToString(hash[:]), Positions: map[int64]position{}}
+	stale := func() PluginHTTPResponse { return jsonResp(409, map[string]string{"error": "REFRESH_REQUIRED"}) }
+	token := q.Get("cursor")
+	if token != "" {
+		data, e := base64.RawURLEncoding.DecodeString(token)
+		if e != nil || json.Unmarshal(data, &cursor) != nil || cursor.Scope != hex.EncodeToString(hash[:]) || cursor.Positions == nil || offset > 0 {
+			return stale()
+		}
+	}
+	// Legacy callers can still request their original first or second page.
+	if offset+limit > 99 {
+		return stale()
+	}
+	var sources []source
+	var failed []int64
 	total := 0
-	anyMore := false
+	more := false
+	fallback := h.backend.GetSelfContentPolicy(ctx)
 	for _, mb := range bindings {
-		// Unified inbox only includes links that delegated mail:read and
-		// respects each link's effective content policy for snippets
-		// (X-de549e05d3 / X-b6c835a74c).
 		if !HasDelegatedScope(mb.DelegatedScopes, ScopeMailRead) {
 			continue
 		}
-		mbPolicy := EffectiveBindingPolicy(mb.ContentPolicy, h.backend.GetSelfContentPolicy(ctx))
-		res, err := h.backend.ListMessagesFull(ctx, mb.MailboxID, folder, searchQ, unreadOnly, starredOnly, limit+offset, 0)
-		if err != nil {
+		pos, found := cursor.Positions[mb.MailboxID]
+		if token != "" && (!found || pos.Offset < 0 || pos.Offset > pos.Total) {
+			return stale()
+		}
+		start, n := pos.Offset, limit+offset
+		// Anchor every consumed source at the last UID. An insertion, deletion
+		// or UIDVALIDITY rollover invalidates the snapshot instead of skipping mail.
+		if start > 0 {
+			start--
+			n++
+		}
+		res, e := h.backend.ListMessagesFull(ctx, mb.MailboxID, folder, searchQ, unreadOnly, starredOnly, n, start)
+		if e != nil {
+			failed = append(failed, mb.MailboxID)
 			continue
 		}
+		if found && res.Total != pos.Total {
+			return stale()
+		}
+		pos.Total = res.Total
+		if pos.Offset > 0 {
+			if len(res.Messages) == 0 || res.Messages[0].UID != pos.UID || res.Messages[0].UIDValidity != pos.Validity {
+				return stale()
+			}
+			res.Messages = res.Messages[1:]
+		}
+		if len(res.Messages) > 0 {
+			if found && pos.Validity != res.Messages[0].UIDValidity {
+				return stale()
+			}
+			pos.Validity = res.Messages[0].UIDValidity
+		}
+		cursor.Positions[mb.MailboxID] = pos
 		total += res.Total
-		if res.HasMore {
-			anyMore = true
-		}
-		for _, m := range res.Messages {
-			sortAt := m.ReceivedAt
+		more = more || res.HasMore
+		sources = append(sources, source{mb, res.Messages})
+	}
+	if len(sources) == 0 && len(failed) > 0 {
+		return jsonResp(502, map[string]string{"error": "ALL_SOURCES_FAILED"})
+	}
+	items := make([]map[string]any, 0, limit)
+	// Merge the server-ordered streams without consuming any hidden tail.
+	for consumed := 0; consumed < limit+offset; consumed++ {
+		best := -1
+		var at time.Time
+		for i, src := range sources {
+			if len(src.messages) == 0 {
+				continue
+			}
+			m := src.messages[0]
+			timestamp := m.ReceivedAt
 			if m.Date != nil {
-				sortAt = *m.Date
+				timestamp = *m.Date
 			}
-			item := mapHostSummaryToMiniAppItem(mb.MailboxID, mb.MailboxAddress, folder, m)
-			if !mbPolicy.AllowsFullBody() {
-				item["snippet"] = ""
+			if best < 0 || timestamp.After(at) {
+				best = i
+				at = timestamp
 			}
-			all = append(all, unifiedEntry{
-				item:   item,
-				sortAt: sortAt,
-				uid:    m.UID,
-			})
 		}
-	}
-	sort.SliceStable(all, func(i, j int) bool {
-		if !all[i].sortAt.Equal(all[j].sortAt) {
-			return all[i].sortAt.After(all[j].sortAt)
+		if best < 0 {
+			break
 		}
-		return all[i].uid > all[j].uid
-	})
-	if offset >= len(all) {
-		all = nil
-	} else {
-		end := offset + limit
-		if end < len(all) {
-			anyMore = true
-		} else {
-			end = len(all)
+		src := &sources[best]
+		mb := src.binding
+		m := src.messages[0]
+		src.messages = src.messages[1:]
+		pos := cursor.Positions[mb.MailboxID]
+		pos.Offset++
+		pos.UID = m.UID
+		cursor.Positions[mb.MailboxID] = pos
+		if consumed < offset {
+			continue
 		}
-		all = all[offset:end]
+		item := mapHostSummaryToMiniAppItem(mb.MailboxID, mb.MailboxAddress, folder, m)
+		if !EffectiveBindingPolicy(mb.ContentPolicy, fallback).AllowsFullBody() {
+			item["snippet"] = ""
+		}
+		items = append(items, item)
 	}
-	items := make([]map[string]any, 0, len(all))
-	for _, e := range all {
-		items = append(items, e.item)
+	for _, src := range sources {
+		more = more || len(src.messages) > 0
 	}
-	return jsonResp(200, map[string]any{
-		"total":           total,
-		"has_more":        anyMore || offset+len(items) < total,
-		"mailboxes_count": len(bindings),
-		"messages":        items,
-	})
+	next := ""
+	if more && len(failed) == 0 && len(items) > 0 {
+		data, _ := json.Marshal(cursor)
+		next = base64.RawURLEncoding.EncodeToString(data)
+	}
+	return jsonResp(200, map[string]any{"total": total, "has_more": next != "", "next_cursor": next, "failed_mailboxes": failed, "mailboxes_count": len(bindings), "messages": items})
 }
 
 func (h *MiniAppHandler) handleBindPreview(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
@@ -913,7 +979,7 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		}
 		return jsonResp(200, map[string]any{"contacts": contacts})
 
-	case req.Method == "POST" && rest == "send":
+	case req.Method == "POST" && (rest == "send" || rest == "send-queue"):
 		if r := requireScope(ScopeMailSend); r != nil {
 			return *r
 		}
@@ -923,6 +989,23 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 		var payload map[string]any
 		if err := decodeJSONBody(req.BodyB64, &payload); err != nil {
 			return jsonResp(400, map[string]string{"error": "INVALID_PARAMS"})
+		}
+		if rest == "send-queue" {
+			if linkBinding.ID <= 0 || payload == nil {
+				return jsonResp(503, map[string]string{"error": "QUEUE_UNAVAILABLE"})
+			}
+			payload["link_id"] = linkBinding.ID
+			out, status, err := h.backend.QueueMail(ctx, mbID, payload)
+			if err != nil {
+				if status < 400 || status > 599 {
+					status = 502
+				}
+				if status == 409 && errors.Is(err, errChangedSubmission) {
+					return jsonResp(status, map[string]string{"error": "IDEMPOTENCY_CONFLICT"})
+				}
+				return jsonResp(status, map[string]string{"error": "MAIL_QUEUE_ERROR"})
+			}
+			return jsonResp(200, out)
 		}
 		res, err := h.backend.SendMessageRaw(ctx, mbID, payload)
 		if err != nil {

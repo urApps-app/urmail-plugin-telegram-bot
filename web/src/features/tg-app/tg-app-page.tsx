@@ -35,7 +35,9 @@ import {
   moveTgMessage,
   performTgMailAction,
   readTgMessage,
-  sendTgMail,
+  listQueuedMail,
+  cancelQueuedMail,
+  QueuedMail,
   setTgToken,
   summarizeTgMessage,
   TgContentPolicy,
@@ -70,6 +72,26 @@ import {
 type ActiveTab = "inbox" | "compose" | "ops" | "settings";
 
 const PAGE_SIZE = 25;
+
+interface MailSubmission {
+  row: QueuedMail;
+  mailboxId: number;
+  deadline: number;
+  restoreSeed?: PendingTgSend["restoreSeed"];
+}
+function submission(
+  row: QueuedMail,
+  mailboxId: number,
+  restoreSeed?: PendingTgSend["restoreSeed"],
+): MailSubmission {
+  return {
+    row,
+    mailboxId,
+    restoreSeed,
+    deadline:
+      Date.now() + Date.parse(row.send_at) - Date.parse(row.server_time),
+  };
+}
 
 export function TgAppPage() {
   const { t } = useTranslation();
@@ -133,8 +155,12 @@ export function TgAppPage() {
   const [mailboxPrefsById, setMailboxPrefsById] = useState<
     Record<number, TgMailboxPreferences>
   >({});
-  const [pendingSend, setPendingSend] = useState<PendingTgSend | null>(null);
-  const undoTimerRef = useRef<number | null>(null);
+  const hiddenReceipts = useRef(new Map<number, string>());
+  const [submissions, setSubmissions] = useState<MailSubmission[]>([]);
+  const [now, setNow] = useState(Date.now);
+  const unifiedCursor = useRef("");
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // Monotonic request IDs to prevent stale async responses from overwriting newer selections.
   const inboxReqRef = useRef(0);
@@ -223,19 +249,28 @@ export function TgAppPage() {
       setListError(null);
       try {
         if (mbId === UNIFIED_MAILBOX_ID) {
-          const limit = opts.append
-            ? Math.min(50, (opts.offset ?? PAGE_SIZE) + PAGE_SIZE)
-            : PAGE_SIZE;
           const res = await listTgUnifiedMessages({
             unread_only: unread,
             starred_only: starred,
             q,
-            limit,
+            limit: PAGE_SIZE,
+            cursor: opts.append ? unifiedCursor.current : undefined,
           });
           if (reqId !== inboxReqRef.current) return;
-          setMessages(res.messages ?? []);
+          unifiedCursor.current = res.next_cursor ?? "";
+          setMessages((prev) =>
+            opts.append
+              ? [...prev, ...(res.messages ?? [])]
+              : (res.messages ?? []),
+          );
           setTotal(res.total ?? 0);
-          setHasMore(Boolean(res.has_more) && limit < 50);
+          setHasMore(Boolean(res.has_more && res.next_cursor));
+          if (res.failed_mailboxes?.length)
+            setListError(
+              tRef.current("tg_app.unified_partial", {
+                defaultValue: "部分邮箱暂时无法读取，列表不完整，请刷新重试。",
+              }),
+            );
           return;
         }
         const res = await listTgMessages(mbId, {
@@ -267,6 +302,15 @@ export function TgAppPage() {
         }
       } catch (err: unknown) {
         if (reqId !== inboxReqRef.current) return;
+        if (mbId === UNIFIED_MAILBOX_ID) {
+          setHasMore(false);
+          setListError(
+            tRef.current("tg_app.unified_refresh", {
+              defaultValue: "邮箱内容已变化或暂不可用，请刷新重试。",
+            }),
+          );
+          return;
+        }
         setListError(errorMessageRef.current(err));
       } finally {
         if (reqId === inboxReqRef.current) {
@@ -768,13 +812,18 @@ export function TgAppPage() {
     },
     [bindings, contentPolicy],
   );
-  const viewedPolicy = policyForMailbox(detail?.mailbox_id ?? selectedRef?.mailboxId);
+  const viewedPolicy = policyForMailbox(
+    detail?.mailbox_id ?? selectedRef?.mailboxId,
+  );
   const canReadBody = tgPolicyAllows(viewedPolicy, "read");
   const canSummarize = tgPolicyAllows(viewedPolicy, "summarize");
   // Compose stays reachable when any bound mailbox allows sending;
   // TgComposeView enforces the policy of the mailbox selected in the composer.
   const canSendMail = bindings.some((b) =>
-    tgPolicyAllows(tgEffectiveBindingPolicy(b.content_policy, contentPolicy), "send"),
+    tgPolicyAllows(
+      tgEffectiveBindingPolicy(b.content_policy, contentPolicy),
+      "send",
+    ),
   );
 
   const runSummarize = async (
@@ -1021,66 +1070,157 @@ export function TgAppPage() {
     }
   };
 
-  const handleContinueDraft = () => {
-    if (!detail) return;
-    setComposeSeed({
-      mailboxId: detail.mailbox_id,
-      to: (detail.to ?? []).map((a) => a.email).join(", "),
-      cc: (detail.cc ?? []).map((a) => a.email).join(", "),
-      subject: detail.subject || "",
-      body: detail.text || "",
-      skipSignature: true,
-      nonce: Date.now(),
-    });
-    detailReqRef.current += 1;
-    setSelectedRef(null);
-    setDetail(null);
-    setActiveTab("compose");
+  // Message detail omits Bcc and threading headers. Only a confirmed undo
+  // has a complete compose seed. Server drafts stay in Webmail.
+  const handleQueueSend = (
+    pending: PendingTgSend,
+    row: QueuedMail,
+    recovered: boolean,
+  ) => {
+    setNow(Date.now());
+    setSubmissions((prev) => [
+      submission(
+        row,
+        pending.mailboxId,
+        recovered ? undefined : pending.restoreSeed,
+      ),
+      ...prev.filter((x) => x.row.id !== row.id),
+    ]);
+    if (!recovered) {
+      setComposeSeed(null);
+      setActiveTab("inbox");
+    }
   };
 
-  const handleQueueSend = (pending: PendingTgSend) => {
-    if (undoTimerRef.current !== null) {
-      window.clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
+  const handleUndoSend = async (item: MailSubmission) => {
+    try {
+      const row = await cancelQueuedMail(item.mailboxId, item.row.key);
+      if (
+        row.key !== item.row.key ||
+        !row.cancelled ||
+        row.status !== "cancelled"
+      ) {
+        showToast(
+          t("tg_app.queue_too_late", {
+            defaultValue: "未能撤销，请核对发件状态。",
+          }),
+        );
+        return;
+      }
+      setSubmissions((prev) => prev.filter((x) => x.row.id !== item.row.id));
+      if (item.restoreSeed && activeTab !== "compose") {
+        setComposeSeed({ ...item.restoreSeed, nonce: Date.now() });
+        setActiveTab("compose");
+      } else {
+        showToast(
+          t("tg_app.queue_cancelled", {
+            defaultValue: "已撤销，可在草稿箱继续编辑。",
+          }),
+        );
+      }
+      hapticSelection();
+    } catch {
+      showToast(
+        t("tg_app.queue_too_late", {
+          defaultValue: "未能撤销，请核对发件状态。",
+        }),
+      );
     }
-    setPendingSend(pending);
-    setComposeSeed(null);
-    setActiveTab("inbox");
-    undoTimerRef.current = window.setTimeout(() => {
-      undoTimerRef.current = null;
-      setPendingSend(null);
-      void sendTgMail(pending.mailboxId, pending.payload)
-        .then(() => {
-          hapticSuccess();
-          showToast(t("tg_app.sent_success", { defaultValue: "邮件已发送" }));
-        })
-        .catch((err: unknown) => {
-          hapticError();
-          setListError(errorMessageRef.current(err));
+  };
+
+  const failedDelivery = (code?: string) => {
+    switch (code) {
+      case "MAIL_SENDING_SUSPENDED":
+      case "COMPOSE_HOOK_REJECTED":
+        return t("tg_app.queue_policy", {
+          defaultValue: "发送被策略拒绝，请检查网页版草稿箱",
         });
-    }, 5000);
-  };
-
-  const handleUndoSend = () => {
-    if (!pendingSend) return;
-    if (undoTimerRef.current !== null) {
-      window.clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = null;
+      case "DRAFT_CHANGED":
+        return t("tg_app.queue_draft_changed", {
+          defaultValue: "草稿已变更，未发送。请在网页版核对。",
+        });
+      case "MAILBOX_AUTHORIZATION_DENIED":
+      case "MAILBOX_FROM_NOT_AUTHORIZED":
+      case "SCHEDULE_CREDENTIAL_UNAVAILABLE":
+        return t("tg_app.queue_auth", {
+          defaultValue: "授权失效，未发送。请检查邮箱授权。",
+        });
+      default:
+        return t("tg_app.queue_failed", {
+          defaultValue: "发送失败，请检查网页版草稿箱",
+        });
     }
-    const restore = pendingSend.restoreSeed;
-    setPendingSend(null);
-    setComposeSeed({ ...restore, nonce: Date.now() });
-    setActiveTab("compose");
-    hapticSelection();
   };
 
+  // Time drives presentation only. Reopening the app reads the durable queue.
+  const polling = submissions.some((x) =>
+    ["pending", "preparing", "submitting"].includes(x.row.status),
+  );
   useEffect(() => {
-    return () => {
-      if (undoTimerRef.current !== null) {
-        window.clearTimeout(undoTimerRef.current);
+    if (bootState !== "ready") return;
+    let active = true;
+    const sync = async () => {
+      for (const b of bindings) {
+        if (
+          !tgPolicyAllows(
+            tgEffectiveBindingPolicy(b.content_policy, contentPolicy),
+            "send",
+          )
+        )
+          continue;
+        try {
+          const response = await listQueuedMail(b.mailbox_id);
+          if (!active) return;
+          const rows = response.items ?? [];
+          setSubmissions((prev) => {
+            const next = prev.filter(
+              (x) =>
+                x.mailboxId !== b.mailbox_id ||
+                !rows.some((r) => r.id === x.row.id),
+            );
+            for (const row of rows) {
+              const previous = prev.find((x) => x.row.id === row.id);
+              if (
+                row.status === "cancelled" ||
+                hiddenReceipts.current.get(row.id) === row.status ||
+                (!previous &&
+                  !(
+                    row.status === "sent" && row.sent_copy_state === "failed"
+                  ) &&
+                  ![
+                    "pending",
+                    "preparing",
+                    "submitting",
+                    "uncertain",
+                    "held",
+                    "failed",
+                  ].includes(row.status))
+              )
+                continue;
+              next.push(submission(row, b.mailbox_id, previous?.restoreSeed));
+            }
+            return next;
+          });
+        } catch {
+          /* Keep the last confirmed status during outages. */
+        }
       }
     };
-  }, []);
+    void sync();
+    const tick = polling
+      ? window.setInterval(() => setNow(Date.now()), 250)
+      : undefined;
+    const refresh = polling
+      ? window.setInterval(() => void sync(), 2500)
+      : undefined;
+    window.addEventListener("focus", sync);
+    return () => {
+      active = false;
+      window.clearInterval(tick);
+      window.clearInterval(refresh);
+      window.removeEventListener("focus", sync);
+    };
+  }, [bindings, bootState, contentPolicy, polling]);
 
   // Loading state
   if (bootState === "loading") {
@@ -1213,31 +1353,88 @@ export function TgAppPage() {
         style={{ height: TG_SAFE_TOP }}
       />
 
-      {/* Undo send banner */}
-      {pendingSend && (
+      {submissions.length > 0 && (
         <div
           style={{ top: `calc(0.75rem + ${TG_SAFE_TOP})` }}
-          className="fixed left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full bg-foreground/95 px-4 py-1.5 text-xs font-medium text-background shadow-md"
+          className="fixed left-1/2 z-50 flex max-h-[30vh] w-[94%] max-w-md -translate-x-1/2 flex-col gap-1 overflow-y-auto"
         >
-          <span>
-            {t("tg_app.undo_send_countdown", {
-              defaultValue: "邮件将在 5 秒后发送",
-            })}
-          </span>
-          <button
-            type="button"
-            onClick={handleUndoSend}
-            className="rounded-full bg-primary px-2.5 py-0.5 text-[11px] font-semibold text-primary-foreground"
-          >
-            {t("tg_app.undo_send_btn", { defaultValue: "撤销" })}
-          </button>
+          {submissions.map((item) => {
+            const remaining = Math.max(
+              0,
+              Math.ceil((item.deadline - now) / 1000),
+            );
+            const status = item.row.status;
+            const undo = status === "pending" && remaining > 0;
+            const label = undo
+              ? t("tg_app.queue_seconds", {
+                  seconds: remaining,
+                  defaultValue: "将在 {{seconds}} 秒后发送",
+                })
+              : status === "sent"
+                ? item.row.sent_copy_state === "failed"
+                  ? t("tg_app.queue_copy", {
+                      defaultValue: "已发送，副本待修复",
+                    })
+                  : t("tg_app.sent_success", { defaultValue: "邮件已发送" })
+                : status === "failed"
+                  ? failedDelivery(item.row.last_error)
+                  : status === "uncertain" || status === "held"
+                    ? t("tg_app.queue_uncertain", {
+                        defaultValue: "结果待核对，请勿重复发送",
+                      })
+                    : t("tg_app.queue_processing", {
+                        defaultValue: "已入队，等待发送结果",
+                      });
+            return (
+              <div
+                key={item.row.id}
+                className="flex items-center justify-between gap-2 rounded-xl bg-foreground/95 px-4 py-2 text-xs text-background shadow"
+              >
+                <span className="truncate">
+                  {item.restoreSeed?.subject ||
+                    (bindings.find((b) => b.mailbox_id === item.mailboxId)
+                      ?.mailbox_address ?? "") +
+                      " #" +
+                      item.row.id}
+                </span>
+                <span className="max-w-[62%] shrink-0">{label}</span>
+                {undo ? (
+                  <button
+                    type="button"
+                    className="rounded-full bg-primary px-3 py-2 text-primary-foreground"
+                    onClick={() => void handleUndoSend(item)}
+                  >
+                    {t("tg_app.undo_send_btn", { defaultValue: "撤销" })}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={t("tg_app.queue_hide", {
+                      defaultValue: "隐藏状态",
+                    })}
+                    className="p-2"
+                    onClick={() => {
+                      hiddenReceipts.current.set(item.row.id, item.row.status);
+                      setSubmissions((prev) =>
+                        prev.filter((x) => x.row.id !== item.row.id),
+                      );
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
       {/* Floating toast */}
-      {toast && !pendingSend && (
+      {toast && (
         <div
-          style={{ top: `calc(0.75rem + ${TG_SAFE_TOP})` }}
+          style={{
+            top: `calc(${submissions.length ? "32vh" : "0.75rem"} + ${TG_SAFE_TOP})`,
+          }}
           className="pointer-events-none fixed left-1/2 z-50 -translate-x-1/2 rounded-full bg-foreground/90 px-4 py-1.5 text-xs font-medium text-background shadow-md"
         >
           {toast}
@@ -1344,7 +1541,6 @@ export function TgAppPage() {
               }}
               onTrustSender={handleTrustSender}
               onMoveToFolder={handleMoveMessage}
-              onContinueDraft={handleContinueDraft}
               summaryText={summaryText}
               summaryLoading={summaryLoading}
               actionBusy={actionBusy}
@@ -1469,11 +1665,6 @@ export function TgAppPage() {
           )}
           seed={composeSeed}
           onQueueSend={handleQueueSend}
-          onSent={() => {
-            showToast(t("tg_app.sent_success", { defaultValue: "邮件已发送" }));
-            setComposeSeed(null);
-            setActiveTab("inbox");
-          }}
         />
       )}
 

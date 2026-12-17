@@ -2,7 +2,7 @@
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
-Version 4.3.0 requires urMail 2.0+ (tested up to 2.10.0), Host ABI 3, and UI contract 2.
+Version 4.5.0 requires urMail `>=2.12.0 <3.0.0` (tested up to 2.12.0), Host ABI 3, and UI contract 2.
 
 ## Features
 
@@ -80,6 +80,12 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
    `/hooks/telegram/webhook`.
 
 ## Changelog
+
+### 4.5.0
+
+- Queue a recoverable draft in core before displaying the server's undo window. Closing the Mini App after confirmation leaves delivery scheduled. Failed or uncertain deliveries require checking the draft or queue before resending. Reopening the Mini App shows recent failed deliveries. Open the complete server draft in Webmail after checking scheduled mail. Message previews omit Bcc and thread headers. In the sandbox, copy the displayed Webmail URL into a browser. If a changed message conflicts with an earlier submission, check delivery before explicitly confirming a new message.
+- Stage encrypted attachment chunks per binding and submission. The limits are 5 MiB per file, 10 MiB in total and 10 files. Unused uploads expire after 30 minutes.
+- Resume the unified inbox from per-mailbox cursors, display partial failures and discard cancelled touch gestures without applying actions.
 
 ### 4.3.0
 

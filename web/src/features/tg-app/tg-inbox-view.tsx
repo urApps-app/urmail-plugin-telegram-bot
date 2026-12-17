@@ -1,4 +1,4 @@
-import { TouchEvent, useMemo, useRef, useState } from "react";
+import { TouchEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Archive,
@@ -113,11 +113,26 @@ function SwipeMessageRow({
   const { t } = useTranslation();
   const [offsetX, setOffsetX] = useState(0);
   const [swiping, setSwiping] = useState(false);
-  const startRef = useRef<{ x: number; y: number; locked: "h" | "v" | null }>({
-    x: 0,
-    y: 0,
-    locked: null,
-  });
+  const startRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    dx: number;
+    locked: "h" | "v" | null;
+  } | null>(null);
+  const blockClick = useRef(false);
+  const resetSwipe = () => {
+    if (startRef.current?.locked === "h") blockClick.current = true;
+    startRef.current = null;
+    setOffsetX(0);
+    setSwiping(false);
+  };
+  useEffect(() => {
+    resetSwipe();
+    return () => {
+      startRef.current = null;
+    };
+  }, [selectMode, item.uid, item.uid_validity, item.mailbox_id, item.folder]);
 
   const displayAddress = showRecipient ? item.to || item.from : item.from;
   const sender = useMemo(
@@ -130,10 +145,18 @@ function SwipeMessageRow({
   );
 
   const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (selectMode || e.touches.length !== 1) return;
+    if (selectMode || e.touches.length !== 1) {
+      resetSwipe();
+      blockClick.current = true;
+      return;
+    }
+    const t = e.touches[0];
+    blockClick.current = false;
     startRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
+      id: t.identifier,
+      x: t.clientX,
+      y: t.clientY,
+      dx: 0,
       locked: null,
     };
   };
@@ -141,26 +164,41 @@ function SwipeMessageRow({
   const canSwipeLeft = leftSwipeAction === "delete" || canArchive;
 
   const onTouchMove = (e: TouchEvent<HTMLDivElement>) => {
-    if (selectMode || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - startRef.current.x;
-    const dy = e.touches[0].clientY - startRef.current.y;
-    if (!startRef.current.locked) {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      startRef.current.locked = Math.abs(dx) > Math.abs(dy) * 1.2 ? "h" : "v";
+    const start = startRef.current;
+    if (
+      !start ||
+      selectMode ||
+      e.touches.length !== 1 ||
+      start.id !== e.touches[0].identifier
+    ) {
+      resetSwipe();
+      return;
     }
-    if (startRef.current.locked !== "h") return;
-    const minX = canSwipeLeft ? -104 : 0;
-    const clamped = Math.max(minX, Math.min(104, dx));
-    if (clamped === 0 && !swiping) return;
+    const dx = e.touches[0].clientX - start.x;
+    const dy = e.touches[0].clientY - start.y;
+    if (!start.locked) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      start.locked = Math.abs(dx) > Math.abs(dy) * 1.2 ? "h" : "v";
+    }
+    if (start.locked !== "h") return;
+    start.dx = Math.max(canSwipeLeft ? -104 : 0, Math.min(104, dx));
     setSwiping(true);
-    setOffsetX(clamped);
+    setOffsetX(start.dx);
   };
 
-  const onTouchEnd = () => {
-    if (!swiping) return;
-    const finalX = offsetX;
-    setSwiping(false);
-    setOffsetX(0);
+  const onTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const start = startRef.current;
+    resetSwipe();
+    if (
+      !start ||
+      start.locked !== "h" ||
+      selectMode ||
+      e.touches.length ||
+      e.changedTouches.length !== 1 ||
+      e.changedTouches[0].identifier !== start.id
+    )
+      return;
+    const finalX = e.changedTouches[0].clientX - start.x;
     if (canSwipeLeft && finalX <= -72) {
       hapticImpact("medium");
       onSwipeLeft();
@@ -219,8 +257,15 @@ function SwipeMessageRow({
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
-        onTouchCancel={onTouchEnd}
+        onTouchCancel={() => {
+          resetSwipe();
+          blockClick.current = true;
+        }}
         onClick={() => {
+          if (blockClick.current) {
+            blockClick.current = false;
+            return;
+          }
           if (selectMode) {
             hapticSelection();
             onToggleSelect();
@@ -237,7 +282,12 @@ function SwipeMessageRow({
         }}
         style={{
           transform: offsetX ? `translateX(${offsetX}px)` : undefined,
-          transition: swiping ? "none" : "transform 180ms ease-out",
+          touchAction: "pan-y",
+          transition:
+            swiping ||
+            window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+              ? "none"
+              : "transform 180ms ease-out",
         }}
         className={`relative flex w-full items-start gap-3 bg-[var(--tg-theme-bg-color,hsl(var(--background)))] px-3.5 py-3 text-left active:bg-[var(--tg-theme-secondary-bg-color,hsl(var(--muted)/0.6))] ${
           selected
@@ -651,7 +701,7 @@ export function TgInboxView({
             </div>
           ))}
         </div>
-      ) : messages.length === 0 ? (
+      ) : error && messages.length === 0 ? null : messages.length === 0 ? (
         <div className="flex flex-col items-center justify-center px-6 py-16 text-center text-sm text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
           <Inbox className="mb-3 h-10 w-10 opacity-35" />
           <p>
@@ -665,7 +715,7 @@ export function TgInboxView({
               const key = messageKey(m, activeMailboxId, folder);
               return (
                 <SwipeMessageRow
-                  key={key}
+                  key={key + ":" + m.uid_validity}
                   item={m}
                   unified={isUnified}
                   showRecipient={showRecipient}
