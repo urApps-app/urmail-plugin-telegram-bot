@@ -122,8 +122,9 @@ export function getTelegramWebApp(): TelegramWebApp | null {
     const red = themeParams.bg_color?.slice(1, 3);
     const green = themeParams.bg_color?.slice(3, 5);
     const blue = themeParams.bg_color?.slice(5, 7);
-    const light = !red || !green || !blue ||
-      parseInt(red, 16) * 0.299 + parseInt(green, 16) * 0.587 + parseInt(blue, 16) * 0.114 >= 128;
+    const light = red && green && blue
+      ? parseInt(red, 16) * 0.299 + parseInt(green, 16) * 0.587 + parseInt(blue, 16) * 0.114 >= 128
+      : !window.matchMedia?.("(prefers-color-scheme: dark)").matches;
     return {
       initData,
       platform: launch.get("tgWebAppPlatform") ?? undefined,

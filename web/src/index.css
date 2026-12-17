@@ -4,6 +4,17 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  /* Telegram supplies inline overrides. Local colors are complete OKLCH values. */
+  --tg-theme-bg-color: var(--background);
+  --tg-theme-header-bg-color: var(--background);
+  --tg-theme-section-bg-color: var(--card);
+  --tg-theme-secondary-bg-color: var(--muted);
+  --tg-theme-text-color: var(--foreground);
+  --tg-theme-hint-color: var(--muted-foreground);
+  --tg-theme-button-color: var(--primary);
+  --tg-theme-button-text-color: var(--primary-foreground);
+  --tg-theme-link-color: var(--primary);
+  --tg-theme-destructive-text-color: var(--destructive);
   --radius: 0.625rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);

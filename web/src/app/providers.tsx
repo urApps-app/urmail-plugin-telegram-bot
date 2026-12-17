@@ -9,7 +9,10 @@ import {
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { request } from "@/lib/api/client";
+import { isSandboxedMiniApp } from "@/features/tg-app/public-app-bridge";
 import { adaptCatalogue } from "./catalogue";
+import english from "../../../i18n/en.json";
+import chinese from "../../../i18n/zh-CN.json";
 
 export const FALLBACK_LOCALE = "zh-CN";
 // Plugin-owned key: the page shares an origin with urMail, so it must never use
@@ -25,16 +28,19 @@ function preferredLocale(): string {
   try {
     const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
     if (stored) return stored;
-    if (window.navigator.language.toLowerCase().startsWith("en")) return "en";
   } catch {
-    // Ignore storage/security errors and use the default.
+    // Opaque frames cannot access storage but still expose the browser locale.
   }
-  return FALLBACK_LOCALE;
+  return window.navigator.language.toLowerCase().startsWith("en") ? "en" : FALLBACK_LOCALE;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 async function loadCatalogue(locale: string): Promise<Record<string, string>> {
+  if (isSandboxedMiniApp()) {
+    // The opaque frame cannot open connections. Use the signed package catalogs.
+    return adaptCatalogue(locale === "en" ? english : chinese);
+  }
   const encoded = encodeURIComponent(locale);
   const [coreRes, pluginRes] = await Promise.allSettled([
     request<Record<string, string>>(`/api/v1/i18n/${encoded}`, {
@@ -122,7 +128,7 @@ export function I18nProvider({
           aria-busy="true"
           className="min-h-screen flex items-center justify-center bg-background text-sm text-muted-foreground"
         >
-          加载中…
+          {locale === "en" ? english["state.loading"] : chinese["state.loading"]}
         </div>
       )}
     </I18nContext.Provider>

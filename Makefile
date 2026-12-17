@@ -2,7 +2,7 @@ URMAILCTL ?= ../../urmail/bin/urmailctl
 SIGNING_KEY ?= $(HOME)/.urmail/official-signing.key
 
 WEB_SOURCES := $(shell find web/src -type f 2>/dev/null) \
-	web/index.html web/package.json web/package-lock.json \
+	web/index.html web/package.json web/package-lock.json $(wildcard i18n/*.json) \
 	web/tsconfig.json web/tsconfig.node.json web/vite.config.ts
 GO_SOURCES := $(shell find . -name '*.go' -not -path './web/*' 2>/dev/null) go.mod $(wildcard go.sum)
 
