@@ -25,10 +25,14 @@ import {
   subscribeTelegramEvents,
 } from "./telegram-sdk";
 import {
+  appPreferences,
+  hasScope,
+  validGeneration,
   authenticateMiniApp,
   batchTgMailAction,
   deleteTgBinding,
   getTgMailboxPreferences,
+  getTgDraft,
   listTgFolders,
   listTgMessages,
   listTgUnifiedMessages,
@@ -53,11 +57,20 @@ import {
   updateTgMailboxPreferences,
 } from "./tg-app-api";
 import { TgBindView } from "./tg-bind-view";
-import { ComposeSeed, PendingTgSend, TgComposeView } from "./tg-compose-view";
+import {
+  ComposeSeed,
+  PendingTgSend,
+  TgComposeView,
+  draftSeed,
+} from "./tg-compose-view";
 import { TgInboxView, UNIFIED_MAILBOX_ID } from "./tg-inbox-view";
 import { TgMessageDetailView } from "./tg-message-detail";
 import { TgOpsView } from "./tg-ops-view";
-import { loadTgAppPrefs, useTgAppPrefs } from "./tg-app-prefs";
+import {
+  DEFAULT_TG_APP_PREFS,
+  TgAppPrefs,
+  parseAppPrefs,
+} from "./tg-app-prefs";
 import { TgSettingsView } from "./tg-settings-view";
 import {
   formatMailDetailDate,
@@ -94,7 +107,8 @@ function submission(
 }
 
 export function TgAppPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [bootAttempt, setBootAttempt] = useState(0);
   const errorMessage = useApiErrorMessage();
   const errorMessageRef = useRef(errorMessage);
   errorMessageRef.current = errorMessage;
@@ -118,6 +132,28 @@ export function TgAppPage() {
     undefined,
   );
   const [toast, setToast] = useState<string | null>(null);
+  const [opsRevoked, setOpsRevoked] = useState(false);
+  const revokeOps = useCallback(() => {
+    setOpsAuthorized(false);
+    setOpsRevoked(true);
+    setActiveTab((tab) => (tab === "ops" ? "inbox" : tab));
+  }, []);
+  useEffect(() => {
+    const update = (event: Event) => {
+      if ((event as CustomEvent<boolean>).detail === true) {
+        setOpsAuthorized(true);
+        setOpsRevoked(false);
+      } else if (opsAuthorized) revokeOps();
+    };
+    window.addEventListener("tg-ops-authorization", update);
+    return () => window.removeEventListener("tg-ops-authorization", update);
+  }, [opsAuthorized, revokeOps]);
+  useEffect(() => {
+    if (!opsRevoked) return;
+    if (bindings.length) setToast(t("tg_app.ops_access_lost"));
+    const focus = document.querySelector<HTMLElement>("[data-ops-fallback]");
+    if (focus && document.activeElement === document.body) focus.focus();
+  }, [opsRevoked, bindings.length, t]);
 
   // Inbox state
   const [folders, setFolders] = useState<TgFolder[]>([]);
@@ -127,6 +163,7 @@ export function TgAppPage() {
   unreadOnlyRef.current = unreadOnly;
   const [starredOnly, setStarredOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
   const [messages, setMessages] = useState<TgMessageItem[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -139,6 +176,7 @@ export function TgAppPage() {
     mailboxId: number;
     folder: string;
     uid: number;
+    validity: number;
   } | null>(null);
   const [detail, setDetail] = useState<TgMessageDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -148,8 +186,62 @@ export function TgAppPage() {
   const [actionBusy, setActionBusy] = useState(false);
 
   // Compose seed & preferences
-  const [composeSeed, setComposeSeed] = useState<ComposeSeed | null>(null);
-  const [appPrefs, updateAppPrefs] = useTgAppPrefs();
+  const [editors, setEditors] = useState<ComposeSeed[]>([]);
+  const [editorId, setEditorId] = useState(0);
+  const [reviewQueue, setReviewQueue] = useState<Record<number, boolean>>({});
+  const sendingEditors = useRef(new Set<number>());
+  const editorIdSeq = useRef(0);
+  const editor = editors.find((e) => e.nonce === editorId) ?? editors.at(-1);
+  const currentView = useRef({
+    activeTab,
+    editor: editor?.nonce,
+    selectedRef,
+    showBindForm,
+  });
+  currentView.current = {
+    activeTab,
+    editor: editor?.nonce,
+    selectedRef,
+    showBindForm,
+  };
+  const addEditor = useCallback(
+    (seed: Omit<ComposeSeed, "nonce">, focus = true) => {
+      const nonce = ++editorIdSeq.current;
+      setEditors((prev) => [...prev, { ...seed, nonce }]);
+      if (focus) {
+        detailReqRef.current++;
+        setSelectedRef(null);
+        setDetail(null);
+        setEditorId(nonce);
+        setActiveTab("compose");
+      }
+    },
+    [],
+  );
+  const closeEditor = (nonce: number) => {
+    setEditors((prev) => prev.filter((e) => e.nonce !== nonce));
+    const view = currentView.current;
+    if (view.editor === nonce && view.activeTab === "compose")
+      setActiveTab("inbox");
+  };
+  const [appPrefs, setAppPrefs] = useState(DEFAULT_TG_APP_PREFS);
+  const prefsWrite = useRef(Promise.resolve());
+  const updateAppPrefs = (patch: Partial<TgAppPrefs>) => {
+    setAppPrefs((prev) => ({ ...prev, ...patch }));
+    prefsWrite.current = prefsWrite.current.then(async () => {
+      try {
+        await appPreferences(patch);
+      } catch {
+        setToast(t("tg_app.mini_prefs_failed"));
+      }
+    });
+  };
+  const policyRef = useRef(contentPolicy);
+  policyRef.current = contentPolicy;
+  const bindingsRef = useRef(bindings);
+  bindingsRef.current = bindings;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const appPrefsRef = useRef(appPrefs);
   appPrefsRef.current = appPrefs;
   const [mailboxPrefsById, setMailboxPrefsById] = useState<
@@ -192,6 +284,7 @@ export function TgAppPage() {
 
   const loadFoldersForMailbox = useCallback((mbId: number) => {
     const reqId = ++foldersReqRef.current;
+    setFolders([]);
     if (mbId <= 0) {
       setFolders([]);
       return;
@@ -224,7 +317,15 @@ export function TgAppPage() {
 
   const loadMailboxPreferences = useCallback((mailboxIds: number[]) => {
     for (const mbId of mailboxIds) {
-      if (!mbId || mbId <= 0) continue;
+      if (
+        !mbId ||
+        mbId <= 0 ||
+        !hasScope(
+          bindingsRef.current.find((b) => b.mailbox_id === mbId),
+          "mail:read",
+        )
+      )
+        continue;
       void getTgMailboxPreferences(mbId)
         .then((prefs) => {
           setMailboxPrefsById((prev) => ({ ...prev, [mbId]: prefs }));
@@ -245,7 +346,15 @@ export function TgAppPage() {
       if (!mbId) return;
       const reqId = ++inboxReqRef.current;
       if (opts.append) setLoadingMore(true);
-      else setListLoading(true);
+      else {
+        setAppliedQuery(q);
+        unifiedCursor.current = "";
+        setMessages([]);
+        setTotal(0);
+        setHasMore(false);
+        setListLoading(true);
+        setLoadingMore(false);
+      }
       setListError(null);
       try {
         if (mbId === UNIFIED_MAILBOX_ID) {
@@ -282,7 +391,26 @@ export function TgAppPage() {
           offset: opts.offset ?? 0,
         });
         if (reqId !== inboxReqRef.current) return;
-        const nextItems = res.messages ?? [];
+        const nextItems = (res.messages ?? []).map((m) => ({
+          ...m,
+          folder: m.folder ?? targetFolder,
+          mailbox_id: m.mailbox_id ?? mbId,
+        }));
+        if (
+          nextItems.some(
+            (m) =>
+              m.mailbox_id !== mbId ||
+              m.folder !== targetFolder ||
+              (opts.append &&
+                messagesRef.current.length > 0 &&
+                m.uid_validity !== messagesRef.current[0].uid_validity),
+          )
+        ) {
+          setMessages([]);
+          setHasMore(false);
+          setListError(tRef.current("tg_app.mini_stale"));
+          return;
+        }
         setTotal(res.total ?? nextItems.length);
         setHasMore(Boolean(res.has_more));
         if (opts.append) {
@@ -327,14 +455,30 @@ export function TgAppPage() {
       mbId: number,
       targetFolder: string,
       uid: number,
+      validity: number,
       forceLoadImages = false,
     ) => {
       const reqId = ++detailReqRef.current;
-      setSelectedRef({ mailboxId: mbId, folder: targetFolder, uid });
+      const binding = bindingsRef.current.find((b) => b.mailbox_id === mbId);
+      if (!binding || !validGeneration(validity)) {
+        setListError(tRef.current("tg_app.mini_stale"));
+        return;
+      }
+      setSelectedRef({ mailboxId: mbId, folder: targetFolder, uid, validity });
       if (!forceLoadImages) {
         setDetail(null);
         setSummaryText(null);
         setImagesLoaded(false);
+      }
+      if (
+        !hasScope(binding, "mail:read") ||
+        !tgPolicyAllows(
+          tgEffectiveBindingPolicy(binding.content_policy, policyRef.current),
+          "read",
+        )
+      ) {
+        setDetailLoading(false);
+        return;
       }
       setDetailLoading(true);
       try {
@@ -344,36 +488,73 @@ export function TgAppPage() {
           isDark && !appPrefsRef.current.lightEmailPaperInDark
             ? "dark"
             : "light";
-        const res = await readTgMessage(mbId, uid, targetFolder, {
+        let res = await readTgMessage(mbId, uid, targetFolder, validity, {
           loadImages: forceLoadImages ? true : undefined,
-          markSeen: appPrefsRef.current.autoMarkRead,
+
           theme,
         });
         if (reqId !== detailReqRef.current) return;
+        if (
+          res.uid !== uid ||
+          res.mailbox_id !== mbId ||
+          res.folder !== targetFolder ||
+          res.uid_validity !== validity
+        ) {
+          setSelectedRef(null);
+          setDetail(null);
+          setListError(tRef.current("tg_app.mini_stale"));
+          return;
+        }
+        if (
+          !forceLoadImages &&
+          res.unread &&
+          appPrefsRef.current.autoMarkRead &&
+          hasScope(binding, "mail:write")
+        ) {
+          try {
+            await performTgMailAction(
+              mbId,
+              uid,
+              targetFolder,
+              "read",
+              validity,
+            );
+            res = { ...res, unread: false };
+          } catch (err) {
+            if (reqId === detailReqRef.current)
+              setToast(errorMessageRef.current(err));
+          }
+          if (reqId !== detailReqRef.current) return;
+        }
         setDetail(res);
         setImagesLoaded(Boolean(res.remote_images_loaded || forceLoadImages));
 
         if (res.unread !== true) {
-          let wasUnread = false;
+          const wasUnread = messagesRef.current.some(
+            (m) =>
+              m.uid === uid &&
+              m.uid_validity === validity &&
+              m.mailbox_id === mbId &&
+              m.folder === targetFolder &&
+              m.unread,
+          );
           setMessages((prev) => {
-            const target = prev.find(
-              (m) =>
-                m.uid === uid &&
-                (m.mailbox_id === undefined || m.mailbox_id === mbId),
-            );
-            if (target?.unread) wasUnread = true;
             if (unreadOnlyRef.current) {
               return prev.filter(
                 (m) =>
                   !(
                     m.uid === uid &&
-                    (m.mailbox_id === undefined || m.mailbox_id === mbId)
+                    m.mailbox_id === mbId &&
+                    m.folder === targetFolder &&
+                    m.uid_validity === validity
                   ),
               );
             }
             return prev.map((m) =>
               m.uid === uid &&
-              (m.mailbox_id === undefined || m.mailbox_id === mbId)
+              m.mailbox_id === mbId &&
+              m.folder === targetFolder &&
+              m.uid_validity === validity
                 ? { ...m, unread: false }
                 : m,
             );
@@ -428,11 +609,14 @@ export function TgAppPage() {
         setTgUsername(auth.telegram_user?.username ?? "");
         const isOps = Boolean(auth.ops_authorized);
         setOpsAuthorized(isOps);
+        setOpsRevoked(false);
         const list = auth.bindings ?? [];
         const resolvedPolicy =
           auth.content_policy ?? list[0]?.content_policy ?? undefined;
         setContentPolicy(resolvedPolicy);
+        policyRef.current = resolvedPolicy;
         setBindings(list);
+        bindingsRef.current = list;
 
         const def = list.find((b) => b.is_default) ?? list[0];
         const sp = new URLSearchParams(window.location.search);
@@ -446,14 +630,31 @@ export function TgAppPage() {
         if (
           tabParam === "compose" &&
           list.length > 0 &&
-          list.some((b) =>
-            tgPolicyAllows(
-              tgEffectiveBindingPolicy(b.content_policy, resolvedPolicy),
-              "send",
-            ),
+          list.some(
+            (b) =>
+              hasScope(b, "mail:send") &&
+              tgPolicyAllows(
+                tgEffectiveBindingPolicy(b.content_policy, resolvedPolicy),
+                "send",
+              ),
           )
         ) {
-          setActiveTab("compose");
+          const requested = Number(sp.get("mb"));
+          const senders = list.filter(
+            (b) =>
+              hasScope(b, "mail:send") &&
+              tgPolicyAllows(
+                tgEffectiveBindingPolicy(b.content_policy, resolvedPolicy),
+                "send",
+              ),
+          );
+          addEditor({
+            mailboxId: (
+              senders.find((b) => b.mailbox_id === requested) ??
+              senders.find((b) => b.is_default) ??
+              senders[0]
+            ).mailbox_id,
+          });
         } else if (tabParam === "ops" && isOps) {
           setActiveTab("ops");
         } else if (list.length === 0 && isOps) {
@@ -463,7 +664,19 @@ export function TgAppPage() {
         const mbParam = Number(sp.get("mb") ?? "0");
         const folderParam = sp.get("folder") ?? "INBOX";
         const uidParam = Number(sp.get("uid") ?? "0");
-        const initialPrefs = loadTgAppPrefs();
+        const validity = Number(sp.get("uid_validity"));
+        let initialPrefs = DEFAULT_TG_APP_PREFS;
+        if (list.length) {
+          try {
+            initialPrefs = parseAppPrefs(await appPreferences());
+          } catch {
+            initialPrefs = { ...DEFAULT_TG_APP_PREFS, autoMarkRead: false };
+            if (!cancelled) setToast(tRef.current("tg_app.mini_prefs_failed"));
+          }
+          if (cancelled) return;
+          appPrefsRef.current = initialPrefs;
+          setAppPrefs(initialPrefs);
+        }
         const useUnifiedStart =
           mbParam <= 0 &&
           uidParam <= 0 &&
@@ -471,7 +684,7 @@ export function TgAppPage() {
           initialPrefs.defaultStartupView === "unified";
         const targetMb = useUnifiedStart
           ? UNIFIED_MAILBOX_ID
-          : mbParam > 0
+          : mbParam > 0 && list.some((b) => b.mailbox_id === mbParam)
             ? mbParam
             : (def?.mailbox_id ?? 0);
         if (targetMb !== 0) setActiveMailboxId(targetMb);
@@ -486,9 +699,21 @@ export function TgAppPage() {
           if (targetMb > 0) {
             loadFoldersForMailbox(targetMb);
           }
-          void loadInbox(targetMb, folderParam, false, false, "");
-          if (uidParam > 0 && targetMb > 0) {
-            void openMessage(targetMb, folderParam, uidParam);
+          const inbox = loadInbox(targetMb, folderParam, false, false, "");
+          if (uidParam > 0 && targetMb > 0 && tabParam !== "compose") {
+            if (!validGeneration(validity) || mbParam !== targetMb)
+              setListError(tRef.current("tg_app.mini_stale"));
+            else {
+              const initial = inboxReqRef.current;
+              const selection = detailReqRef.current;
+              await inbox;
+              if (
+                !cancelled &&
+                initial === inboxReqRef.current &&
+                selection === detailReqRef.current
+              )
+                void openMessage(targetMb, folderParam, uidParam, validity);
+            }
           }
         }
       } catch (err: unknown) {
@@ -504,7 +729,14 @@ export function TgAppPage() {
       cancelled = true;
       unsubscribe();
     };
-  }, [loadFoldersForMailbox, loadInbox, loadMailboxPreferences, openMessage]);
+  }, [
+    addEditor,
+    bootAttempt,
+    loadFoldersForMailbox,
+    loadInbox,
+    loadMailboxPreferences,
+    openMessage,
+  ]);
 
   // Sync native Telegram BackButton for detail view or add-mailbox bind form
   useEffect(() => {
@@ -540,6 +772,12 @@ export function TgAppPage() {
     setShowBindForm(false);
     setInitialBindToken(undefined);
     if (binding) {
+      bindingsRef.current = [
+        binding,
+        ...bindingsRef.current.filter(
+          (b) => b.mailbox_id !== binding.mailbox_id,
+        ),
+      ];
       setBindings((prev) => {
         const filtered = prev.filter(
           (b) => b.mailbox_id !== binding.mailbox_id,
@@ -549,6 +787,9 @@ export function TgAppPage() {
       setActiveMailboxId(binding.mailbox_id);
       setFolder("INBOX");
       setActiveTab("inbox");
+      setUnreadOnly(false);
+      setStarredOnly(false);
+      setSearchQuery("");
       loadFoldersForMailbox(binding.mailbox_id);
       loadMailboxPreferences([binding.mailbox_id]);
       void loadInbox(binding.mailbox_id, "INBOX", false, false, "");
@@ -559,22 +800,38 @@ export function TgAppPage() {
   const handleSelectMailbox = (nextMbId: number) => {
     detailReqRef.current += 1;
     setActiveMailboxId(nextMbId);
+    setSearchQuery(appliedQuery);
     setFolder("INBOX");
     setSelectedRef(null);
     setDetail(null);
     loadFoldersForMailbox(nextMbId);
-    void loadInbox(nextMbId, "INBOX", unreadOnly, starredOnly, searchQuery);
+    void loadInbox(nextMbId, "INBOX", unreadOnly, starredOnly, appliedQuery);
   };
 
+  const canModify = (id: number, action: TgMailAction) => {
+    const binding = bindings.find((b) => b.mailbox_id === id);
+    return (
+      hasScope(binding, "mail:write") &&
+      (action !== "delete" || hasScope(binding, "mail:delete"))
+    );
+  };
   const handleQuickAction = async (
     item: TgMessageItem,
     action: TgMailAction,
   ) => {
+    const generation = inboxReqRef.current;
     const mbId = item.mailbox_id ?? activeMailboxId;
+    if (
+      !validGeneration(item.uid_validity) ||
+      !messagesRef.current.includes(item) ||
+      !canModify(mbId, action)
+    )
+      return;
     const fld = item.folder ?? folder;
     if (!mbId || mbId === UNIFIED_MAILBOX_ID) return;
     try {
-      await performTgMailAction(mbId, item.uid, fld, action);
+      await performTgMailAction(mbId, item.uid, fld, action, item.uid_validity);
+      if (generation !== inboxReqRef.current) return;
       hapticSuccess();
       if (action === "archive" || action === "spam" || action === "delete") {
         setMessages((prev) =>
@@ -636,23 +893,44 @@ export function TgAppPage() {
     items: TgMessageItem[],
     action: TgMailAction,
   ) => {
-    // Group by (mailbox_id, folder) so batch works in both single and unified inbox!
+    const generation = inboxReqRef.current;
     const groups = new Map<
       string,
-      { mailboxId: number; folder: string; uids: number[] }
+      { mailboxId: number; folder: string; uids: number[]; validity: number }
     >();
     for (const item of items) {
       const mbId = item.mailbox_id ?? activeMailboxId;
       const fld = item.folder ?? folder;
       if (!mbId || mbId === UNIFIED_MAILBOX_ID) continue;
-      const k = `${mbId}:${fld}`;
+      if (
+        !validGeneration(item.uid_validity) ||
+        !messagesRef.current.includes(item) ||
+        !canModify(mbId, action)
+      ) {
+        setListError(t("tg_app.mini_stale"));
+        return;
+      }
+      const k = JSON.stringify([mbId, fld, item.uid_validity]);
       const existing = groups.get(k);
       if (existing) existing.uids.push(item.uid);
-      else groups.set(k, { mailboxId: mbId, folder: fld, uids: [item.uid] });
+      else
+        groups.set(k, {
+          mailboxId: mbId,
+          folder: fld,
+          uids: [item.uid],
+          validity: item.uid_validity,
+        });
     }
     try {
       for (const g of groups.values()) {
-        await batchTgMailAction(g.mailboxId, g.folder, g.uids, action);
+        await batchTgMailAction(
+          g.mailboxId,
+          g.folder,
+          g.uids,
+          action,
+          g.validity,
+        );
+        if (generation !== inboxReqRef.current) return;
       }
       hapticSuccess();
       const affected = new Set(
@@ -714,7 +992,8 @@ export function TgAppPage() {
   };
 
   const handleDetailAction = async (action: TgMailAction) => {
-    if (!detail) return;
+    if (!detail || !canModify(detail.mailbox_id, action)) return;
+    const selection = detailReqRef.current;
     setActionBusy(true);
     try {
       await performTgMailAction(
@@ -722,7 +1001,9 @@ export function TgAppPage() {
         detail.uid,
         detail.folder,
         action,
+        detail.uid_validity,
       );
+      if (selection !== detailReqRef.current) return;
       hapticSuccess();
       if (action === "archive" || action === "spam" || action === "delete") {
         setMessages((prev) =>
@@ -793,7 +1074,7 @@ export function TgAppPage() {
       }
     } catch (err: unknown) {
       hapticError();
-      setListError(errorMessage(err));
+      showToast(errorMessage(err));
     } finally {
       setActionBusy(false);
     }
@@ -815,39 +1096,61 @@ export function TgAppPage() {
   const viewedPolicy = policyForMailbox(
     detail?.mailbox_id ?? selectedRef?.mailboxId,
   );
-  const canReadBody = tgPolicyAllows(viewedPolicy, "read");
-  const canSummarize = tgPolicyAllows(viewedPolicy, "summarize");
+  const viewedBinding = bindings.find(
+    (b) => b.mailbox_id === (detail?.mailbox_id ?? selectedRef?.mailboxId),
+  );
+  const canWrite = hasScope(viewedBinding, "mail:write");
+  const canReply =
+    hasScope(viewedBinding, "mail:send") &&
+    tgPolicyAllows(viewedPolicy, "send");
+  const canReadBody =
+    hasScope(viewedBinding, "mail:read") &&
+    tgPolicyAllows(viewedPolicy, "read");
+  const canSummarize =
+    hasScope(viewedBinding, "mail:read") &&
+    tgPolicyAllows(viewedPolicy, "summarize");
   // Compose stays reachable when any bound mailbox allows sending;
   // TgComposeView enforces the policy of the mailbox selected in the composer.
-  const canSendMail = bindings.some((b) =>
-    tgPolicyAllows(
-      tgEffectiveBindingPolicy(b.content_policy, contentPolicy),
-      "send",
-    ),
+  const canSendMail = bindings.some(
+    (b) =>
+      hasScope(b, "mail:send") &&
+      tgPolicyAllows(
+        tgEffectiveBindingPolicy(b.content_policy, contentPolicy),
+        "send",
+      ),
   );
 
   const runSummarize = async (
     mailboxId: number,
     uid: number,
     folder: string,
+    validity: number,
   ) => {
     const reqId = ++summaryReqRef.current;
+    setSummaryText(null);
     setSummaryLoading(true);
     try {
       const maxAttempts = 25;
       const pollDelayMs = 2000;
+      // Poll the same language without starting a second billable generation.
+      const language = i18n?.language?.startsWith("en") ? "en" : "zh-CN";
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const res = await summarizeTgMessage(mailboxId, uid, folder);
+        const res = await summarizeTgMessage(
+          mailboxId,
+          uid,
+          folder,
+          validity,
+          language,
+          attempt > 0,
+        );
         if (summaryReqRef.current !== reqId) return;
         const text =
           (res.summary_text || "").trim() ||
-          (typeof res.summary === "string"
-            ? res.summary.trim()
-            : res.summary
-              ? JSON.stringify(res.summary)
-              : "");
+          (typeof res.summary === "string" ? res.summary.trim() : "");
         if (
-          (res.status === "reserved" || res.status === "uncertain") &&
+          (res.status === "reserved" ||
+            res.status === "pending" ||
+            res.status === "processing") &&
           !text
         ) {
           if (attempt + 1 < maxAttempts) {
@@ -863,6 +1166,10 @@ export function TgAppPage() {
               defaultValue: "摘要生成耗时较长，请稍后重试",
             }),
           );
+          return;
+        }
+        if (!text || res.status === "uncertain") {
+          setSummaryText(t("tg_app.mini_summary_unknown"));
           return;
         }
         setSummaryText(text);
@@ -882,7 +1189,12 @@ export function TgAppPage() {
 
   const handleSummarize = async () => {
     if (!detail || !canSummarize) return;
-    await runSummarize(detail.mailbox_id, detail.uid, detail.folder);
+    await runSummarize(
+      detail.mailbox_id,
+      detail.uid,
+      detail.folder,
+      detail.uid_validity,
+    );
   };
 
   const handleReplyFromDetail = (mode: "reply" | "reply_all" | "forward") => {
@@ -892,7 +1204,15 @@ export function TgAppPage() {
         ?.mailbox_address ?? ""
     ).toLowerCase();
     const senderEmail = detail.from?.[0]?.email ?? "";
-    const replyTarget = detail.reply_to?.[0]?.email || senderEmail;
+    const ownMessage =
+      senderEmail.toLowerCase() === selfEmail && !detail.reply_to?.[0]?.email;
+    const recipients = (detail.to ?? [])
+      .map((a) => a.email)
+      .filter((address) => address && address.toLowerCase() !== selfEmail);
+    const replyTarget =
+      detail.reply_to?.[0]?.email ||
+      (ownMessage && recipients[0]) ||
+      senderEmail;
     const origDate = formatMailDetailDate(detail.date);
     const origText = (detail.text || "").slice(0, 4000);
     const quoteHeader = `--- ${senderEmail}${origDate ? ` (${origDate})` : ""} ---`;
@@ -924,7 +1244,7 @@ export function TgAppPage() {
       }
     }
 
-    setComposeSeed({
+    addEditor({
       mailboxId: detail.mailbox_id,
       to,
       cc,
@@ -933,12 +1253,7 @@ export function TgAppPage() {
       quotedText,
       inReplyTo: mode === "forward" ? "" : detail.message_id || "",
       references: mode === "forward" ? "" : detail.message_id || "",
-      nonce: Date.now(),
     });
-    detailReqRef.current += 1;
-    setSelectedRef(null);
-    setDetail(null);
-    setActiveTab("compose");
   };
 
   const handleUpdateBinding = async (
@@ -951,7 +1266,10 @@ export function TgAppPage() {
     },
   ) => {
     try {
-      const res = await updateTgBinding(mailboxId, patch);
+      const link = bindings.find((b) => b.mailbox_id === mailboxId);
+      if (!link?.id) throw new Error("BINDING_NOT_FOUND");
+      const res = await updateTgBinding(mailboxId, link.id, patch);
+      if (!bindingsRef.current.some((b) => b.id === link.id)) return;
       setBindings((prev) =>
         prev.map((b) => {
           if (b.mailbox_id === mailboxId) return res.binding;
@@ -963,15 +1281,27 @@ export function TgAppPage() {
       showToast(t("tg_app.toast_saved", { defaultValue: "设置已保存" }));
     } catch (err: unknown) {
       hapticError();
-      setListError(errorMessage(err));
+      showToast(errorMessage(err));
     }
   };
 
   const handleUnbind = async (mailboxId: number) => {
     try {
-      await deleteTgBinding(mailboxId);
-      const remaining = bindings.filter((b) => b.mailbox_id !== mailboxId);
+      const link = bindings.find((b) => b.mailbox_id === mailboxId);
+      if (!link?.id) throw new Error("BINDING_NOT_FOUND");
+      await deleteTgBinding(mailboxId, link.id);
+      if (!bindingsRef.current.some((b) => b.id === link.id)) return;
+      const remaining = bindingsRef.current.filter(
+        (b) => b.mailbox_id !== mailboxId,
+      );
       setBindings(remaining);
+      setEditors((prev) => prev.filter((e) => e.mailboxId !== mailboxId));
+      setSubmissions((prev) => prev.filter((e) => e.mailboxId !== mailboxId));
+      setReviewQueue((prev) => {
+        const next = { ...prev };
+        delete next[mailboxId];
+        return next;
+      });
       hapticSuccess();
       showToast(t("tg_app.toast_unbound", { defaultValue: "已解除绑定" }));
       if (remaining.length === 0) {
@@ -983,12 +1313,11 @@ export function TgAppPage() {
         activeMailboxId === UNIFIED_MAILBOX_ID
       ) {
         const nextMb = remaining[0].mailbox_id;
-        setActiveMailboxId(nextMb);
-        void loadInbox(nextMb, "INBOX", false, false, "");
+        handleSelectMailbox(nextMb);
       }
     } catch (err: unknown) {
       hapticError();
-      setListError(errorMessage(err));
+      showToast(errorMessage(err));
     }
   };
 
@@ -1007,11 +1336,12 @@ export function TgAppPage() {
       showToast(t("tg_app.toast_saved", { defaultValue: "设置已保存" }));
     } catch (err: unknown) {
       hapticError();
-      setListError(errorMessage(err));
+      showToast(errorMessage(err));
     }
   };
 
   const handleTrustSender = async (email: string) => {
+    const selection = detailReqRef.current;
     if (!detail || !email) return;
     try {
       const updated = await updateTgMailboxPreferences(detail.mailbox_id, {
@@ -1025,15 +1355,23 @@ export function TgAppPage() {
       showToast(
         t("tg_app.toast_sender_trusted", { defaultValue: "已信任此发件人" }),
       );
-      await openMessage(detail.mailbox_id, detail.folder, detail.uid, true);
+      if (selection === detailReqRef.current)
+        await openMessage(
+          detail.mailbox_id,
+          detail.folder,
+          detail.uid,
+          detail.uid_validity,
+          true,
+        );
     } catch (err: unknown) {
       hapticError();
-      setListError(errorMessage(err));
+      showToast(errorMessage(err));
     }
   };
 
   const handleMoveMessage = async (targetFolder: string) => {
-    if (!detail) return;
+    if (!detail || !canWrite) return;
+    const selection = detailReqRef.current;
     setActionBusy(true);
     try {
       await moveTgMessage(
@@ -1041,7 +1379,9 @@ export function TgAppPage() {
         detail.uid,
         detail.folder,
         targetFolder,
+        detail.uid_validity,
       );
+      if (selection !== detailReqRef.current) return;
       hapticSuccess();
       setMessages((prev) =>
         prev.filter(
@@ -1064,15 +1404,49 @@ export function TgAppPage() {
       showToast(t("tg_app.toast_moved", { defaultValue: "已移动邮件" }));
     } catch (err: unknown) {
       hapticError();
-      setListError(errorMessage(err));
+      showToast(errorMessage(err));
     } finally {
       setActionBusy(false);
     }
   };
 
-  // Message detail omits Bcc and threading headers. Only a confirmed undo
-  // has a complete compose seed. Server drafts stay in Webmail.
+  const senders = bindings.filter(
+    (b) =>
+      hasScope(b, "mail:send") &&
+      tgPolicyAllows(policyForMailbox(b.mailbox_id), "send"),
+  );
+  const defaultSender = (
+    senders.find((b) => b.mailbox_id === activeBinding?.mailbox_id) ??
+    senders[0]
+  )?.mailbox_id;
+  const openDraft = async () => {
+    if (
+      !detail ||
+      !viewedBinding ||
+      !canReply ||
+      !hasScope(viewedBinding, "mail:read")
+    )
+      return;
+    const request = detailReqRef.current;
+    setActionBusy(true);
+    try {
+      const current = await getTgDraft(
+        detail.mailbox_id,
+        detail,
+        false,
+        viewedBinding.id,
+      );
+      if (detailReqRef.current !== request) return;
+      addEditor(draftSeed(detail.mailbox_id, current));
+    } catch {
+      if (detailReqRef.current === request) showToast(t("tg_app.mini_use_web"));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleQueueSend = (
+    nonce: number,
     pending: PendingTgSend,
     row: QueuedMail,
     recovered: boolean,
@@ -1087,14 +1461,21 @@ export function TgAppPage() {
       ...prev.filter((x) => x.row.id !== row.id),
     ]);
     if (!recovered) {
-      setComposeSeed(null);
-      setActiveTab("inbox");
+      closeEditor(nonce);
+      setReviewQueue((prev) => ({ ...prev, [pending.mailboxId]: false }));
     }
   };
 
+  const cancelling = useRef(new Set<number>());
   const handleUndoSend = async (item: MailSubmission) => {
+    if (cancelling.current.has(item.row.id)) return;
+    cancelling.current.add(item.row.id);
+    const initialView = currentView.current;
     try {
-      const row = await cancelQueuedMail(item.mailboxId, item.row.key);
+      const linkId = bindingsRef.current.find(
+        (b) => b.mailbox_id === item.mailboxId,
+      )?.id;
+      const row = await cancelQueuedMail(item.mailboxId, item.row.key, linkId);
       if (
         row.key !== item.row.key ||
         !row.cancelled ||
@@ -1108,16 +1489,39 @@ export function TgAppPage() {
         return;
       }
       setSubmissions((prev) => prev.filter((x) => x.row.id !== item.row.id));
-      if (item.restoreSeed && activeTab !== "compose") {
-        setComposeSeed({ ...item.restoreSeed, nonce: Date.now() });
-        setActiveTab("compose");
-      } else {
-        showToast(
-          t("tg_app.queue_cancelled", {
-            defaultValue: "已撤销，可在草稿箱继续编辑。",
-          }),
-        );
-      }
+      hiddenReceipts.current.set(row.id, "cancelled");
+      let restored: Omit<ComposeSeed, "nonce"> | undefined;
+      const validity = row.draft_uid_validity ?? row.draft_uidvalidity;
+      if (validGeneration(row.draft_uid) && validGeneration(validity)) {
+        try {
+          restored = draftSeed(
+            item.mailboxId,
+            await getTgDraft(
+              item.mailboxId,
+              { uid: row.draft_uid, uid_validity: validity },
+              false,
+              linkId,
+            ),
+          );
+        } catch {
+          showToast(t("tg_app.mini_undo_web"));
+          return;
+        }
+      } else restored = item.restoreSeed;
+      const view = currentView.current;
+      if (
+        restored &&
+        bindingsRef.current.some((b) => b.mailbox_id === item.mailboxId)
+      ) {
+        const focus =
+          view.activeTab === "inbox" &&
+          !view.selectedRef &&
+          !view.showBindForm &&
+          initialView.activeTab === view.activeTab &&
+          view.editor === initialView.editor;
+        addEditor(restored, focus);
+        if (!focus) showToast(t("tg_app.queue_cancelled"));
+      } else showToast(t("tg_app.queue_cancelled"));
       hapticSelection();
     } catch {
       showToast(
@@ -1125,6 +1529,8 @@ export function TgAppPage() {
           defaultValue: "未能撤销，请核对发件状态。",
         }),
       );
+    } finally {
+      cancelling.current.delete(item.row.id);
     }
   };
 
@@ -1162,6 +1568,7 @@ export function TgAppPage() {
     const sync = async () => {
       for (const b of bindings) {
         if (
+          !hasScope(b, "mail:send") ||
           !tgPolicyAllows(
             tgEffectiveBindingPolicy(b.content_policy, contentPolicy),
             "send",
@@ -1169,9 +1576,32 @@ export function TgAppPage() {
         )
           continue;
         try {
-          const response = await listQueuedMail(b.mailbox_id);
+          const response = await listQueuedMail(b.mailbox_id, b.id);
           if (!active) return;
           const rows = response.items ?? [];
+          const recent = (row: QueuedMail) =>
+            row.status === "sent" &&
+            Date.parse(row.server_time) -
+              Date.parse(row.sent_at || row.send_at) <
+              300_000;
+          setReviewQueue((prev) =>
+            prev[b.mailbox_id] !== undefined
+              ? prev
+              : {
+                  ...prev,
+                  [b.mailbox_id]: rows.some(
+                    (row) =>
+                      recent(row) ||
+                      [
+                        "pending",
+                        "preparing",
+                        "submitting",
+                        "uncertain",
+                        "held",
+                      ].includes(row.status),
+                  ),
+                },
+          );
           setSubmissions((prev) => {
             const next = prev.filter(
               (x) =>
@@ -1181,9 +1611,11 @@ export function TgAppPage() {
             for (const row of rows) {
               const previous = prev.find((x) => x.row.id === row.id);
               if (
+                hiddenReceipts.current.get(row.id) === "cancelled" ||
                 row.status === "cancelled" ||
                 hiddenReceipts.current.get(row.id) === row.status ||
                 (!previous &&
+                  !recent(row) &&
                   !(
                     row.status === "sent" && row.sent_copy_state === "failed"
                   ) &&
@@ -1290,6 +1722,17 @@ export function TgAppPage() {
             <CardDescription>{bootError}</CardDescription>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
+            <button
+              className="mb-3 block min-h-10 w-full rounded-lg bg-primary text-primary-foreground"
+              type="button"
+              onClick={() => {
+                setBootState("loading");
+                setBootError(null);
+                setBootAttempt((x) => x + 1);
+              }}
+            >
+              {t("tg_app.mini_retry")}
+            </button>
             {t("tg_app.reopen_hint", {
               defaultValue: "请关闭后从 Telegram 聊天窗口重新打开 Mini App。",
             })}
@@ -1301,12 +1744,22 @@ export function TgAppPage() {
 
   // Unbound non-ops user OR explicit "Add Mailbox" flow
   const mustBind = bindings.length === 0 && !opsAuthorized;
-  if (mustBind || showBindForm) {
-    return (
+  const bindingView =
+    mustBind || showBindForm ? (
       <div
         className="min-h-screen bg-[var(--tg-theme-bg-color,hsl(var(--background)))] text-[var(--tg-theme-text-color,hsl(var(--foreground)))]"
         style={{ paddingTop: TG_SAFE_TOP }}
       >
+        {opsRevoked && (
+          <p
+            tabIndex={-1}
+            role="alert"
+            data-ops-fallback
+            className="p-3 text-sm"
+          >
+            {t("tg_app.ops_access_lost")}
+          </p>
+        )}
         <TgBindView
           tgUsername={tgUsername}
           hasExistingBindings={bindings.length > 0 || opsAuthorized}
@@ -1322,8 +1775,7 @@ export function TgAppPage() {
           onBound={handleBound}
         />
       </div>
-    );
-  }
+    ) : null;
 
   const hasMailboxes = bindings.length > 0;
   const inDetailView =
@@ -1337,439 +1789,543 @@ export function TgAppPage() {
         : "grid-cols-1";
 
   return (
-    <div
-      className="mx-auto flex min-h-screen max-w-xl flex-col bg-[var(--tg-theme-bg-color,hsl(var(--background)))] text-[var(--tg-theme-text-color,hsl(var(--foreground)))]"
-      style={{
-        paddingTop: TG_SAFE_TOP,
-        paddingBottom: inDetailView
-          ? undefined
-          : `calc(3.75rem + ${TG_SAFE_BOTTOM})`,
-      }}
-    >
-      {/* Top safe-area backdrop in Telegram fullscreen mode */}
+    <>
+      {bindingView}
       <div
-        aria-hidden="true"
-        className="pointer-events-none fixed left-0 right-0 top-0 z-40 mx-auto max-w-xl bg-[var(--tg-theme-header-bg-color,hsl(var(--background)))]"
-        style={{ height: TG_SAFE_TOP }}
-      />
-
-      {submissions.length > 0 && (
+        hidden={!!bindingView}
+        className="mx-auto flex min-h-screen max-w-xl flex-col bg-[var(--tg-theme-bg-color,hsl(var(--background)))] text-[var(--tg-theme-text-color,hsl(var(--foreground)))]"
+        style={{
+          paddingTop: TG_SAFE_TOP,
+          paddingBottom: inDetailView
+            ? undefined
+            : `calc(3.75rem + ${TG_SAFE_BOTTOM})`,
+        }}
+      >
+        {/* Top safe-area backdrop in Telegram fullscreen mode */}
         <div
-          style={{ top: `calc(0.75rem + ${TG_SAFE_TOP})` }}
-          className="fixed left-1/2 z-50 flex max-h-[30vh] w-[94%] max-w-md -translate-x-1/2 flex-col gap-1 overflow-y-auto"
-        >
-          {submissions.map((item) => {
-            const remaining = Math.max(
-              0,
-              Math.ceil((item.deadline - now) / 1000),
-            );
-            const status = item.row.status;
-            const undo = status === "pending" && remaining > 0;
-            const label = undo
-              ? t("tg_app.queue_seconds", {
-                  seconds: remaining,
-                  defaultValue: "将在 {{seconds}} 秒后发送",
-                })
-              : status === "sent"
-                ? item.row.sent_copy_state === "failed"
-                  ? t("tg_app.queue_copy", {
-                      defaultValue: "已发送，副本待修复",
-                    })
-                  : t("tg_app.sent_success", { defaultValue: "邮件已发送" })
-                : status === "failed"
-                  ? failedDelivery(item.row.last_error)
-                  : status === "uncertain" || status === "held"
-                    ? t("tg_app.queue_uncertain", {
-                        defaultValue: "结果待核对，请勿重复发送",
+          aria-hidden="true"
+          className="pointer-events-none fixed left-0 right-0 top-0 z-40 mx-auto max-w-xl bg-[var(--tg-theme-header-bg-color,hsl(var(--background)))]"
+          style={{ height: TG_SAFE_TOP }}
+        />
+
+        {submissions.length > 0 && (
+          <div
+            style={{ top: `calc(0.75rem + ${TG_SAFE_TOP})` }}
+            className="fixed left-1/2 z-50 flex max-h-[30vh] w-[94%] max-w-md -translate-x-1/2 flex-col gap-1 overflow-y-auto"
+          >
+            {submissions.map((item) => {
+              const remaining = Math.max(
+                0,
+                Math.ceil((item.deadline - now) / 1000),
+              );
+              const status = item.row.status;
+              const undo = status === "pending" && remaining > 0;
+              const label = undo
+                ? t("tg_app.queue_seconds", {
+                    seconds: remaining,
+                    defaultValue: "将在 {{seconds}} 秒后发送",
+                  })
+                : status === "sent"
+                  ? item.row.sent_copy_state === "failed"
+                    ? t("tg_app.queue_copy", {
+                        defaultValue: "已发送，副本待修复",
                       })
-                    : t("tg_app.queue_processing", {
-                        defaultValue: "已入队，等待发送结果",
-                      });
-            return (
+                    : t("tg_app.sent_success", { defaultValue: "邮件已发送" })
+                  : status === "failed"
+                    ? failedDelivery(item.row.last_error)
+                    : status === "uncertain" || status === "held"
+                      ? t("tg_app.queue_uncertain", {
+                          defaultValue: "结果待核对，请勿重复发送",
+                        })
+                      : t("tg_app.queue_processing", {
+                          defaultValue: "已入队，等待发送结果",
+                        });
+              return (
+                <div
+                  key={item.row.id}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-foreground/95 px-4 py-2 text-xs text-background shadow"
+                >
+                  <span className="truncate">
+                    {item.restoreSeed?.subject ||
+                      (bindings.find((b) => b.mailbox_id === item.mailboxId)
+                        ?.mailbox_address ?? "") +
+                        " #" +
+                        item.row.id}
+                  </span>
+                  <span className="max-w-[62%] shrink-0">{label}</span>
+                  {undo ? (
+                    <button
+                      type="button"
+                      className="rounded-full bg-primary px-3 py-2 text-primary-foreground"
+                      onClick={() => void handleUndoSend(item)}
+                    >
+                      {t("tg_app.undo_send_btn", { defaultValue: "撤销" })}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={t("tg_app.queue_hide", {
+                        defaultValue: "隐藏状态",
+                      })}
+                      className="p-2"
+                      onClick={() => {
+                        hiddenReceipts.current.set(
+                          item.row.id,
+                          item.row.status,
+                        );
+                        setSubmissions((prev) =>
+                          prev.filter((x) => x.row.id !== item.row.id),
+                        );
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Floating toast */}
+        {toast && (
+          <div
+            style={{
+              top: `calc(${submissions.length ? "32vh" : "0.75rem"} + ${TG_SAFE_TOP})`,
+            }}
+            className="pointer-events-none fixed left-1/2 z-50 -translate-x-1/2 rounded-full bg-foreground/90 px-4 py-1.5 text-xs font-medium text-background shadow-md"
+          >
+            {toast}
+          </div>
+        )}
+
+        {/* Main Content */}
+        {activeTab === "inbox" &&
+          hasMailboxes &&
+          (selectedRef !== null ? (
+            !canReadBody ? (
               <div
-                key={item.row.id}
-                className="flex items-center justify-between gap-2 rounded-xl bg-foreground/95 px-4 py-2 text-xs text-background shadow"
+                className="mx-auto max-w-xl p-4 space-y-4"
+                data-testid="tg-policy-restricted"
               >
-                <span className="truncate">
-                  {item.restoreSeed?.subject ||
-                    (bindings.find((b) => b.mailbox_id === item.mailboxId)
-                      ?.mailbox_address ?? "") +
-                      " #" +
-                      item.row.id}
-                </span>
-                <span className="max-w-[62%] shrink-0">{label}</span>
-                {undo ? (
-                  <button
-                    type="button"
-                    className="rounded-full bg-primary px-3 py-2 text-primary-foreground"
-                    onClick={() => void handleUndoSend(item)}
-                  >
-                    {t("tg_app.undo_send_btn", { defaultValue: "撤销" })}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    aria-label={t("tg_app.queue_hide", {
-                      defaultValue: "隐藏状态",
-                    })}
-                    className="p-2"
-                    onClick={() => {
-                      hiddenReceipts.current.set(item.row.id, item.row.status);
-                      setSubmissions((prev) =>
-                        prev.filter((x) => x.row.id !== item.row.id),
-                      );
-                    }}
-                  >
-                    ×
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="text-sm text-primary underline"
+                  onClick={() => {
+                    detailReqRef.current += 1;
+                    setSelectedRef(null);
+                    setDetail(null);
+                    setSummaryText(null);
+                  }}
+                >
+                  {t("tg_app.back", { defaultValue: "返回" })}
+                </button>
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base">
+                      {detail?.subject ||
+                        t("tg_app.policy_restricted_title", {
+                          defaultValue: "受策略限制的邮件视图",
+                        })}
+                    </CardTitle>
+                    <CardDescription>
+                      {t("tg_app.policy_restricted_desc", {
+                        defaultValue:
+                          "当前管理员内容策略不允许在 Telegram Mini App 中查看邮件全文。",
+                      })}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {canSummarize && (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          disabled={summaryLoading}
+                          onClick={() => {
+                            void runSummarize(
+                              selectedRef.mailboxId,
+                              selectedRef.uid,
+                              selectedRef.folder,
+                              selectedRef.validity,
+                            );
+                          }}
+                          className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
+                        >
+                          {summaryLoading
+                            ? t("tg_app.summarizing", {
+                                defaultValue: "生成摘要中...",
+                              })
+                            : t("tg_app.ai_summary", {
+                                defaultValue: "生成 AI 摘要",
+                              })}
+                        </button>
+                        {summaryText && (
+                          <p className="rounded-md border border-border bg-muted/40 p-3 text-sm">
+                            {summaryText}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
               </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Floating toast */}
-      {toast && (
-        <div
-          style={{
-            top: `calc(${submissions.length ? "32vh" : "0.75rem"} + ${TG_SAFE_TOP})`,
-          }}
-          className="pointer-events-none fixed left-1/2 z-50 -translate-x-1/2 rounded-full bg-foreground/90 px-4 py-1.5 text-xs font-medium text-background shadow-md"
-        >
-          {toast}
-        </div>
-      )}
-
-      {/* Main Content */}
-      {activeTab === "inbox" &&
-        hasMailboxes &&
-        (selectedRef !== null ? (
-          !canReadBody ? (
-            <div
-              className="mx-auto max-w-xl p-4 space-y-4"
-              data-testid="tg-policy-restricted"
-            >
-              <button
-                type="button"
-                className="text-sm text-primary underline"
-                onClick={() => {
+            ) : (
+              <TgMessageDetailView
+                detail={detail}
+                loading={detailLoading}
+                dark={dark}
+                lightPaperInDark={appPrefs.lightEmailPaperInDark}
+                imagesLoaded={imagesLoaded}
+                hideBackButton={hasNativeBackButton}
+                canArchive={
+                  !isArchiveFolder(
+                    detail?.folder ?? selectedRef.folder,
+                    folders,
+                  )
+                }
+                canSpam={
+                  !isSpamFolder(detail?.folder ?? selectedRef.folder, folders)
+                }
+                isDraft={isDraftsFolder(
+                  detail?.folder ?? selectedRef.folder,
+                  folders,
+                )}
+                folders={folders}
+                onLoadRemoteImages={() => {
+                  if (selectedRef) {
+                    void openMessage(
+                      selectedRef.mailboxId,
+                      selectedRef.folder,
+                      selectedRef.uid,
+                      selectedRef.validity,
+                      true,
+                    );
+                  }
+                }}
+                onEditDraft={
+                  canReply &&
+                  !actionBusy &&
+                  !submissions.some(
+                    (x) =>
+                      x.mailboxId === detail?.mailbox_id &&
+                      x.row.draft_uid === detail.uid &&
+                      [
+                        "pending",
+                        "submitting",
+                        "preparing",
+                        "uncertain",
+                        "held",
+                      ].includes(x.row.status),
+                  )
+                    ? () => void openDraft()
+                    : undefined
+                }
+                onRequestWrite={() => {
+                  showToast(t("tg_app.mini_authorize_hint"));
+                  detailReqRef.current++;
+                  setSelectedRef(null);
+                  setDetail(null);
+                  setShowBindForm(true);
+                }}
+                canWrite={canWrite}
+                canDelete={canWrite && hasScope(viewedBinding, "mail:delete")}
+                canReply={canReply}
+                canSummarize={canSummarize}
+                onTrustSender={canWrite ? handleTrustSender : undefined}
+                onMoveToFolder={canWrite ? handleMoveMessage : undefined}
+                summaryText={summaryText}
+                summaryLoading={summaryLoading}
+                actionBusy={actionBusy}
+                onBack={() => {
                   detailReqRef.current += 1;
                   setSelectedRef(null);
                   setDetail(null);
                   setSummaryText(null);
                 }}
-              >
-                {t("tg_app.back", { defaultValue: "返回" })}
-              </button>
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">
-                    {detail?.subject ||
-                      t("tg_app.policy_restricted_title", {
-                        defaultValue: "受策略限制的邮件视图",
-                      })}
-                  </CardTitle>
-                  <CardDescription>
-                    {t("tg_app.policy_restricted_desc", {
-                      defaultValue:
-                        "当前管理员内容策略不允许在 Telegram Mini App 中查看邮件全文。",
-                    })}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  {canSummarize && (
-                    <div className="space-y-2">
-                      <button
-                        type="button"
-                        disabled={summaryLoading}
-                        onClick={() => {
-                          void runSummarize(
-                            selectedRef.mailboxId,
-                            selectedRef.uid,
-                            selectedRef.folder,
-                          );
-                        }}
-                        className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
-                      >
-                        {summaryLoading
-                          ? t("tg_app.summarizing", {
-                              defaultValue: "生成摘要中...",
-                            })
-                          : t("tg_app.ai_summary", {
-                              defaultValue: "生成 AI 摘要",
-                            })}
-                      </button>
-                      {summaryText && (
-                        <p className="rounded-md border border-border bg-muted/40 p-3 text-sm">
-                          {summaryText}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            </div>
+                onSummarize={() => void handleSummarize()}
+                onAction={handleDetailAction}
+                onReply={handleReplyFromDetail}
+                onError={(err) => showToast(errorMessage(err))}
+              />
+            )
           ) : (
-            <TgMessageDetailView
-              detail={detail}
-              loading={detailLoading}
-              dark={dark}
-              lightPaperInDark={appPrefs.lightEmailPaperInDark}
-              imagesLoaded={imagesLoaded}
-              hideBackButton={hasNativeBackButton}
-              canArchive={
-                !isArchiveFolder(detail?.folder ?? selectedRef.folder, folders)
-              }
-              canSpam={
-                !isSpamFolder(detail?.folder ?? selectedRef.folder, folders)
-              }
-              isDraft={isDraftsFolder(
-                detail?.folder ?? selectedRef.folder,
-                folders,
-              )}
+            <TgInboxView
+              bindings={bindings}
+              activeMailboxId={activeMailboxId}
+              onSelectMailbox={handleSelectMailbox}
               folders={folders}
-              onLoadRemoteImages={() => {
-                if (selectedRef) {
+              folder={folder}
+              onSelectFolder={(nextFolder) => {
+                setFolder(nextFolder);
+                setSearchQuery(appliedQuery);
+                void loadInbox(
+                  activeMailboxId,
+                  nextFolder,
+                  unreadOnly,
+                  starredOnly,
+                  appliedQuery,
+                );
+              }}
+              unreadOnly={unreadOnly}
+              onToggleUnreadOnly={() => {
+                const next = !unreadOnly;
+                setUnreadOnly(next);
+                void loadInbox(
+                  activeMailboxId,
+                  folder,
+                  next,
+                  starredOnly,
+                  appliedQuery,
+                );
+              }}
+              starredOnly={starredOnly}
+              onToggleStarredOnly={() => {
+                const next = !starredOnly;
+                setStarredOnly(next);
+                void loadInbox(
+                  activeMailboxId,
+                  folder,
+                  unreadOnly,
+                  next,
+                  appliedQuery,
+                );
+              }}
+              leftSwipeAction={appPrefs.leftSwipeAction}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              onSearchSubmit={(overrideQuery) =>
+                void loadInbox(
+                  activeMailboxId,
+                  folder,
+                  unreadOnly,
+                  starredOnly,
+                  overrideQuery ?? searchQuery,
+                )
+              }
+              messages={messages}
+              total={total}
+              hasMore={hasMore}
+              loading={listLoading}
+              loadingMore={loadingMore}
+              error={listError}
+              onRefresh={() => {
+                if (activeMailboxId > 0) {
+                  loadFoldersForMailbox(activeMailboxId);
+                }
+                void loadInbox(
+                  activeMailboxId,
+                  folder,
+                  unreadOnly,
+                  starredOnly,
+                  appliedQuery,
+                );
+              }}
+              onLoadMore={() =>
+                void loadInbox(
+                  activeMailboxId,
+                  folder,
+                  unreadOnly,
+                  starredOnly,
+                  appliedQuery,
+                  {
+                    append: true,
+                    offset: messages.length,
+                  },
+                )
+              }
+              onOpenMessage={(item) => {
+                const mbId = item.mailbox_id ?? activeMailboxId;
+                const fld = item.folder ?? folder;
+                if (mbId > 0) {
                   void openMessage(
-                    selectedRef.mailboxId,
-                    selectedRef.folder,
-                    selectedRef.uid,
-                    true,
+                    mbId,
+                    fld,
+                    item.uid,
+                    item.uid_validity ?? 0,
+                    false,
                   );
                 }
               }}
-              onTrustSender={handleTrustSender}
-              onMoveToFolder={handleMoveMessage}
-              summaryText={summaryText}
-              summaryLoading={summaryLoading}
-              actionBusy={actionBusy}
-              onBack={() => {
-                detailReqRef.current += 1;
-                setSelectedRef(null);
-                setDetail(null);
-                setSummaryText(null);
-              }}
-              onSummarize={() => void handleSummarize()}
-              onAction={handleDetailAction}
-              onReply={handleReplyFromDetail}
-              onError={(err) => setListError(errorMessage(err))}
+              onQuickAction={handleQuickAction}
+              onBatchAction={handleBatchAction}
             />
-          )
-        ) : (
-          <TgInboxView
-            bindings={bindings}
-            activeMailboxId={activeMailboxId}
-            onSelectMailbox={handleSelectMailbox}
-            folders={folders}
-            folder={folder}
-            onSelectFolder={(nextFolder) => {
-              setFolder(nextFolder);
-              void loadInbox(
-                activeMailboxId,
-                nextFolder,
-                unreadOnly,
-                starredOnly,
-                searchQuery,
-              );
-            }}
-            unreadOnly={unreadOnly}
-            onToggleUnreadOnly={() => {
-              const next = !unreadOnly;
-              setUnreadOnly(next);
-              void loadInbox(
-                activeMailboxId,
-                folder,
-                next,
-                starredOnly,
-                searchQuery,
-              );
-            }}
-            starredOnly={starredOnly}
-            onToggleStarredOnly={() => {
-              const next = !starredOnly;
-              setStarredOnly(next);
-              void loadInbox(
-                activeMailboxId,
-                folder,
-                unreadOnly,
-                next,
-                searchQuery,
-              );
-            }}
-            leftSwipeAction={appPrefs.leftSwipeAction}
-            searchQuery={searchQuery}
-            onSearchQueryChange={setSearchQuery}
-            onSearchSubmit={(overrideQuery) =>
-              void loadInbox(
-                activeMailboxId,
-                folder,
-                unreadOnly,
-                starredOnly,
-                overrideQuery ?? searchQuery,
-              )
-            }
-            messages={messages}
-            total={total}
-            hasMore={hasMore}
-            loading={listLoading}
-            loadingMore={loadingMore}
-            error={listError}
-            onRefresh={() => {
-              if (activeMailboxId > 0) {
-                loadFoldersForMailbox(activeMailboxId);
-              }
-              void loadInbox(
-                activeMailboxId,
-                folder,
-                unreadOnly,
-                starredOnly,
-                searchQuery,
-              );
-            }}
-            onLoadMore={() =>
-              void loadInbox(
-                activeMailboxId,
-                folder,
-                unreadOnly,
-                starredOnly,
-                searchQuery,
-                {
-                  append: true,
-                  offset: messages.length,
-                },
-              )
-            }
-            onOpenMessage={(item) => {
-              const mbId = item.mailbox_id ?? activeMailboxId;
-              const fld = item.folder ?? folder;
-              if (mbId > 0) {
-                void openMessage(mbId, fld, item.uid, false);
-              }
-            }}
-            onQuickAction={handleQuickAction}
-            onBatchAction={handleBatchAction}
+          ))}
+
+        {activeTab === "compose" && editors.length > 1 && (
+          <div className="flex gap-2 overflow-auto px-3 pt-2">
+            {editors.map((slot, index) => (
+              <button
+                key={slot.nonce}
+                type="button"
+                className="max-w-40 shrink-0 truncate rounded-lg border px-2 py-2 text-xs aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                aria-pressed={slot === editor}
+                onClick={() => setEditorId(slot.nonce)}
+              >
+                {slot.subject || t("tg_app.mini_editor", { number: index + 1 })}
+              </button>
+            ))}
+          </div>
+        )}
+        {editors.map((slot) => {
+          const active =
+            !bindingView && activeTab === "compose" && editor === slot;
+          const id = slot.mailboxId ?? defaultSender;
+          return (
+            <div key={slot.nonce} hidden={!active}>
+              <TgComposeView
+                active={active}
+                recent={reviewQueue[id] !== false}
+                bindings={senders}
+                defaultMailboxId={id}
+                tenantPolicy={contentPolicy}
+                signatureByMailbox={Object.fromEntries(
+                  Object.entries(mailboxPrefsById).map(([key, p]) => [
+                    key,
+                    p.signature_text || "",
+                  ]),
+                )}
+                seed={slot}
+                onSwitch={(mailboxId) => {
+                  const target = editors.find(
+                    (e) =>
+                      e.mailboxId === mailboxId &&
+                      !sendingEditors.current.has(e.nonce),
+                  );
+                  if (target) setEditorId(target.nonce);
+                  else addEditor({ mailboxId });
+                }}
+                onClose={() => closeEditor(slot.nonce)}
+                onReload={(seed) => {
+                  closeEditor(slot.nonce);
+                  addEditor(
+                    seed,
+                    currentView.current.editor === slot.nonce &&
+                      currentView.current.activeTab === "compose",
+                  );
+                }}
+                onBusy={(busy) => {
+                  if (busy) sendingEditors.current.add(slot.nonce);
+                  else sendingEditors.current.delete(slot.nonce);
+                }}
+                onQueueSend={(pending, row, recovered) =>
+                  handleQueueSend(slot.nonce, pending, row, recovered)
+                }
+              />
+            </div>
+          );
+        })}
+
+        {activeTab === "ops" && opsAuthorized && (
+          <TgOpsView
+            onAccessLost={revokeOps}
+            hasMailboxes={hasMailboxes}
+            onBindMailbox={() => setShowBindForm(true)}
           />
-        ))}
+        )}
 
-      {activeTab === "compose" && hasMailboxes && canSendMail && (
-        <TgComposeView
-          bindings={bindings}
-          defaultMailboxId={activeBinding?.mailbox_id ?? 0}
-          tenantPolicy={contentPolicy}
-          signatureByMailbox={Object.fromEntries(
-            Object.entries(mailboxPrefsById).map(([id, p]) => [
-              Number(id),
-              p.signature_text || "",
-            ]),
-          )}
-          seed={composeSeed}
-          onQueueSend={handleQueueSend}
-        />
-      )}
+        {activeTab === "settings" && hasMailboxes && (
+          <TgSettingsView
+            bindings={bindings}
+            activeBinding={activeBinding}
+            mailboxPrefsById={mailboxPrefsById}
+            appPrefs={appPrefs}
+            onUpdateAppPrefs={updateAppPrefs}
+            onUpdateMailboxPrefs={handleUpdateMailboxPrefs}
+            onUpdateBinding={handleUpdateBinding}
+            onUnbind={handleUnbind}
+            onAddMailbox={() => setShowBindForm(true)}
+          />
+        )}
 
-      {activeTab === "ops" && opsAuthorized && (
-        <TgOpsView
-          hasMailboxes={hasMailboxes}
-          onBindMailbox={() => setShowBindForm(true)}
-        />
-      )}
-
-      {activeTab === "settings" && hasMailboxes && (
-        <TgSettingsView
-          bindings={bindings}
-          activeBinding={activeBinding}
-          mailboxPrefsById={mailboxPrefsById}
-          appPrefs={appPrefs}
-          onUpdateAppPrefs={updateAppPrefs}
-          onUpdateMailboxPrefs={handleUpdateMailboxPrefs}
-          onUpdateBinding={handleUpdateBinding}
-          onUnbind={handleUnbind}
-          onAddMailbox={() => setShowBindForm(true)}
-        />
-      )}
-
-      {/* Bottom Tab Bar (hidden if panel-only ops admin has only 1 tab, or in detail view) */}
-      {(hasMailboxes || opsAuthorized) && !inDetailView && (
-        <nav
-          aria-label="Mini App Navigation"
-          style={{
-            paddingBottom: TG_SAFE_BOTTOM,
-          }}
-          className={`fixed bottom-0 left-0 right-0 z-30 mx-auto grid max-w-xl border-t border-border/60 bg-[var(--tg-theme-header-bg-color,hsl(var(--background)))] ${navCols}`}
-        >
-          {hasMailboxes && (
-            <button
-              type="button"
-              onClick={() => {
-                hapticSelection();
-                setActiveTab("inbox");
-                setSelectedRef(null);
-                setDetail(null);
-              }}
-              className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === "inbox"
-                  ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
-                  : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
-              }`}
-            >
-              <Inbox className="h-4.5 w-4.5" />
-              <span>{t("tg_app.tab_inbox", { defaultValue: "收件箱" })}</span>
-            </button>
-          )}
-          {hasMailboxes && canSendMail && (
-            <button
-              type="button"
-              onClick={() => {
-                hapticSelection();
-                setActiveTab("compose");
-              }}
-              className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === "compose"
-                  ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
-                  : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
-              }`}
-            >
-              <PenSquare className="h-4.5 w-4.5" />
-              <span>{t("tg_app.tab_compose", { defaultValue: "写邮件" })}</span>
-            </button>
-          )}
-          {opsAuthorized && (
-            <button
-              type="button"
-              onClick={() => {
-                hapticSelection();
-                setActiveTab("ops");
-              }}
-              className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === "ops"
-                  ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
-                  : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
-              }`}
-            >
-              <Activity className="h-4.5 w-4.5" />
-              <span>{t("tg_app.tab_ops", { defaultValue: "运维" })}</span>
-            </button>
-          )}
-          {hasMailboxes && (
-            <button
-              type="button"
-              onClick={() => {
-                hapticSelection();
-                setActiveTab("settings");
-              }}
-              className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                activeTab === "settings"
-                  ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
-                  : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
-              }`}
-            >
-              <Settings className="h-4.5 w-4.5" />
-              <span>{t("tg_app.tab_settings", { defaultValue: "设置" })}</span>
-            </button>
-          )}
-        </nav>
-      )}
-    </div>
+        {/* Bottom Tab Bar (hidden if panel-only ops admin has only 1 tab, or in detail view) */}
+        {(hasMailboxes || opsAuthorized) && !inDetailView && (
+          <nav
+            aria-label="Mini App Navigation"
+            style={{
+              paddingBottom: TG_SAFE_BOTTOM,
+            }}
+            className={`fixed bottom-0 left-0 right-0 z-30 mx-auto grid max-w-xl border-t border-border/60 bg-[var(--tg-theme-header-bg-color,hsl(var(--background)))] ${navCols}`}
+          >
+            {hasMailboxes && (
+              <button
+                data-ops-fallback
+                type="button"
+                onClick={() => {
+                  hapticSelection();
+                  setActiveTab("inbox");
+                  setSelectedRef(null);
+                  setDetail(null);
+                }}
+                className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  activeTab === "inbox"
+                    ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                    : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
+                }`}
+              >
+                <Inbox className="h-4.5 w-4.5" />
+                <span>{t("tg_app.tab_inbox", { defaultValue: "收件箱" })}</span>
+              </button>
+            )}
+            {hasMailboxes && canSendMail && (
+              <button
+                type="button"
+                onClick={() => {
+                  hapticSelection();
+                  if (!editor || sendingEditors.current.has(editor.nonce))
+                    addEditor({ mailboxId: defaultSender });
+                  else setActiveTab("compose");
+                }}
+                className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  activeTab === "compose"
+                    ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                    : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
+                }`}
+              >
+                <PenSquare className="h-4.5 w-4.5" />
+                <span>
+                  {t("tg_app.tab_compose", { defaultValue: "写邮件" })}
+                </span>
+              </button>
+            )}
+            {opsAuthorized && (
+              <button
+                type="button"
+                onClick={() => {
+                  hapticSelection();
+                  setActiveTab("ops");
+                }}
+                className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  activeTab === "ops"
+                    ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                    : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
+                }`}
+              >
+                <Activity className="h-4.5 w-4.5" />
+                <span>{t("tg_app.tab_ops", { defaultValue: "运维" })}</span>
+              </button>
+            )}
+            {hasMailboxes && (
+              <button
+                type="button"
+                onClick={() => {
+                  hapticSelection();
+                  setActiveTab("settings");
+                }}
+                className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  activeTab === "settings"
+                    ? "text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                    : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
+                }`}
+              >
+                <Settings className="h-4.5 w-4.5" />
+                <span>
+                  {t("tg_app.tab_settings", { defaultValue: "设置" })}
+                </span>
+              </button>
+            )}
+          </nav>
+        )}
+      </div>
+    </>
   );
 }

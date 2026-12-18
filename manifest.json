@@ -3,7 +3,7 @@
   "kind": "plugin",
   "id": "telegram-bot",
   "name": "Telegram Bot",
-  "version": "4.5.1",
+  "version": "4.6.0",
   "icon": "assets/icon.svg",
   "publisher": "urmail-official",
   "description": "Official urMail Telegram Bot plugin: real-time new email notifications, on-demand AI summaries, quick actions, reply/compose, Push 2FA approvals, admin alerts, and platform ops status.",
@@ -16,8 +16,8 @@
     "host_abi": "^3.0.0",
     "host_api": "^1.0.0",
     "core_sdk": "^3.0.0",
-    "urmail_version": ">=2.12.0 <3.0.0",
-    "tested_up_to": "2.13.0",
+    "urmail_version": ">=2.14.0 <3.0.0",
+    "tested_up_to": "2.14.0",
     "ui_contract": 2
   },
   "host_capabilities": [
@@ -197,7 +197,7 @@
         "id": "group_chats",
         "title": "Ops & Admin Group Chats",
         "title_key": "plugin.telegram-bot.section.group_chats",
-        "fields": ["ops_chat_ids", "admin_chat_ids"]
+        "fields": ["ops_user_ids", "ops_chat_ids", "admin_chat_ids"]
       }
     ],
     "properties": {
@@ -252,11 +252,19 @@
         "description": "Public HTTPS URL for the Telegram Mini App (defaults to https://<host>/_plugin/telegram-bot/app). Set the same URL in BotFather.",
         "description_key": "plugin.telegram-bot.config.mini_app_url.description"
       },
+      "ops_user_ids": {
+        "type": "array",
+        "title": "Individual operators",
+        "title_key": "plugin.telegram-bot.config.ops_user_ids.title",
+        "description": "Positive Telegram user IDs for private operations details. An explicit empty list revokes all personal access.",
+        "description_key": "plugin.telegram-bot.config.ops_user_ids.description",
+        "items": { "type": "integer", "minimum": 1 }
+      },
       "ops_chat_ids": {
         "type": "array",
         "title": "Platform Ops Group Chat IDs",
         "title_key": "plugin.telegram-bot.config.ops_chat_ids.title",
-        "description": "Optional Telegram group chat IDs for platform ops alerts and /ops queries.",
+        "description": "Negative group IDs for alerts and /ops summaries. Legacy positive IDs apply only until the individual list is set.",
         "description_key": "plugin.telegram-bot.config.ops_chat_ids.description",
         "items": { "type": "integer" },
         "default": []

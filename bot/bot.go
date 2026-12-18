@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,7 +149,7 @@ func (fc *FolderCodec) Decode(code string) string {
 			return resolved
 		}
 	}
-	return code
+	return ""
 }
 
 // Config wires dependencies and initial platform settings for Bot.
@@ -177,16 +176,18 @@ type pendingBindEntry struct {
 }
 
 type pendingConfirmEntry struct {
-	Kind         string    `json:"kind"` // "unbind", "spam", "mfa_approve", "send"
-	ChatID       int64     `json:"chat_id"`
-	TGUserID     int64     `json:"tg_user_id"`
-	Locale       string    `json:"locale"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	UnbindTarget string    `json:"unbind_target,omitempty"`
-	UnbindCount  int       `json:"unbind_count,omitempty"`
-	MailRef      *MailRef  `json:"mail_ref,omitempty"`
-	OrigText     string    `json:"orig_text,omitempty"`
-	ChallengeID  string    `json:"challenge_id,omitempty"`
+	LinkIDs      []int64          `json:"link_ids,omitempty"`
+	Entities     []TelegramEntity `json:"entities,omitempty"`
+	Kind         string           `json:"kind"` // "unbind", "spam", "mfa_approve", "send"
+	ChatID       int64            `json:"chat_id"`
+	TGUserID     int64            `json:"tg_user_id"`
+	Locale       string           `json:"locale"`
+	ExpiresAt    time.Time        `json:"expires_at"`
+	UnbindTarget string           `json:"unbind_target,omitempty"`
+	UnbindCount  int              `json:"unbind_count,omitempty"`
+	MailRef      *MailRef         `json:"mail_ref,omitempty"`
+	OrigText     string           `json:"orig_text,omitempty"`
+	ChallengeID  string           `json:"challenge_id,omitempty"`
 	// The challenged mailbox/account and the delegated scope required to
 	// respond are captured with the pending approval so the responder binding
 	// can be re-verified when the user confirms.
@@ -424,19 +425,26 @@ type telegramMailboxPrefsStore interface {
 	GetTelegramMailboxPrefs(ctx context.Context, mailboxID int64) (TelegramMailboxPrefs, error)
 }
 
-func (b *Bot) mailboxNotificationPrefs(ctx context.Context, binding MailboxBinding) (notifyNewMail bool, includeAISummary bool, notifyLoginAlerts bool) {
-	notifyNewMail = binding.NotifyEnabled
-	includeAISummary = binding.AutoSummaryOnMatch
-	notifyLoginAlerts = true
+func (b *Bot) mailboxNotificationPrefs(ctx context.Context, binding MailboxBinding) (TelegramMailboxPrefs, error) {
+	prefs := defaultTelegramMailboxPrefs()
+	prefs.NotifyNewMail = binding.NotifyEnabled
+	prefs.IncludeAISummary = binding.AutoSummaryOnMatch
 	store, ok := b.backend.(telegramMailboxPrefsStore)
 	if !ok || binding.MailboxID <= 0 {
-		return notifyNewMail, includeAISummary, notifyLoginAlerts
+		return prefs, nil
 	}
-	prefs, err := store.GetTelegramMailboxPrefs(ctx, binding.MailboxID)
-	if err != nil || !prefs.Saved {
-		return notifyNewMail, includeAISummary, notifyLoginAlerts
+	saved, err := store.GetTelegramMailboxPrefs(ctx, binding.MailboxID)
+	if err != nil {
+		return TelegramMailboxPrefs{}, err
 	}
-	return prefs.NotifyNewMail, prefs.IncludeAISummary, prefs.NotifyLoginAlerts
+	if !saved.Saved {
+		return prefs, nil
+	}
+	saved.NotifyNewMail = saved.NotifyNewMail && binding.NotifyEnabled
+	if saved.InheritSummary {
+		saved.IncludeAISummary = binding.AutoSummaryOnMatch
+	}
+	return saved, nil
 }
 
 func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev EventEnvelope, dc DispatchContext) error {
@@ -456,8 +464,11 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 		if !HasDelegatedScope(binding.DelegatedScopes, ScopeMailRead) {
 			continue
 		}
-		notifyNewMail, includeAISummary, _ := b.mailboxNotificationPrefs(ctx, binding)
-		if !notifyNewMail {
+		prefs, e := b.mailboxNotificationPrefs(ctx, binding)
+		if e != nil {
+			return e
+		}
+		if !prefs.NotifyNewMail {
 			continue
 		}
 		// The per-link content policy can only restrict, never exceed, the
@@ -475,16 +486,12 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 		msg := msgBundle(locale)
 
 		toAddr := fallbackStr(binding.MailboxAddress, data.MailboxAddress)
-		if toAddr == "" && len(data.To) > 0 {
-			toAddr = strings.Join(data.To, ", ")
-		}
-
 		subj := fallbackStr(strings.TrimSpace(data.Subject), msg.NoSubject)
 		var lines []string
 		lines = append(lines, fmt.Sprintf("📩 <b>%s</b>", escHTML(subj)))
-		lines = append(lines, fmt.Sprintf("👤 %s", escHTML(fallbackStr(data.From, msg.UnknownValue))))
+		lines = append(lines, fmt.Sprintf("👤 %s · %s", msg.LabelFrom, escHTML(fallbackStr(data.From, msg.UnknownValue))))
 		if toAddr != "" {
-			lines = append(lines, fmt.Sprintf("📥 <code>%s</code> · <i>%s</i>", escHTML(toAddr), escHTML(folder)))
+			lines = append(lines, fmt.Sprintf("📥 %s · <code>%s</code> · <i>%s</i>", msg.DeliveredTo, escHTML(toAddr), escHTML(folder)))
 		} else {
 			lines = append(lines, fmt.Sprintf("📁 <i>%s</i>", escHTML(folder)))
 		}
@@ -498,48 +505,26 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 		}
 
 		// Auto-summary ONLY when binding/KV prefs opted in AND tenant policy allows summaries.
-		if includeAISummary && policy.AllowsSummary() {
-			res, err := b.backend.SummarizeMail(ctx, MailRef{
-				TelegramChatID: binding.TelegramChatID,
-				MailboxID:      binding.MailboxID,
-				Folder:         folder,
-				UID:            data.UID,
-				UIDValidity:    data.UIDValidity,
-				MessageID:      data.MessageID,
-			})
-			if err == nil && strings.TrimSpace(res.Summary) != "" {
-				lines = append(lines, "", fmt.Sprintf("<b>%s</b>\n<blockquote>%s</blockquote>", msg.LabelAISummary, escHTML(strings.TrimSpace(res.Summary))))
-			} else if errors.Is(err, ErrQuotaExceeded) {
-				lines = append(lines, "", fmt.Sprintf("<i>%s</i>", escHTML(msg.AISummaryQuotaExceed)))
+		ref := MailRef{
+			TelegramChatID: binding.TelegramChatID, MailboxID: binding.MailboxID, Folder: folder, UID: data.UID, UIDValidity: data.UIDValidity, MessageID: data.MessageID, Language: locale,
+		}
+		if prefs.IncludeAISummary && policy.AllowsSummary() && validMailRef(ref) {
+			res, e := b.backend.SummarizeMail(ctx, ref)
+			switch {
+			case errors.Is(e, ErrQuotaExceeded):
+				lines = append(lines, "", "<i>"+escHTML(msg.AISummaryQuotaExceed)+"</i>")
+			case e != nil:
+				lines = append(lines, "", "<i>"+escHTML(summaryFailure(e, msg))+"</i>")
+			case summaryWaiting(res):
+				ref.ReadOnly = true
+				lines = append(lines, "", "<i>"+escHTML(summaryWaitingText(res, msg))+"</i>")
+			case strings.TrimSpace(res.Summary) != "":
+				lines = append(lines, "", fmt.Sprintf("<b>%s</b>\n<blockquote>%s</blockquote>", msg.LabelAISummary, escHTML(truncateRunes(strings.TrimSpace(res.Summary), 1200))))
+			default:
+				lines = append(lines, "", escHTML(msg.AISummaryUnavailable))
 			}
 		}
-
-		// Compact 2-row inline keyboard:
-		// Row 1: fast triage (Mark Read, Star, Archive, Spam)
-		// Row 2: AI Summary (only when policy allows) + Open Email in Mini App
-		buttons := [][]InlineButton{
-			{
-				{Text: msg.BtnMarkRead, CallbackData: b.buildMailCallback("ac:r", binding.MailboxID, folder, data.UID, data.UIDValidity)},
-				{Text: msg.BtnStar, CallbackData: b.buildMailCallback("ac:s", binding.MailboxID, folder, data.UID, data.UIDValidity)},
-				{Text: msg.BtnArchive, CallbackData: b.buildMailCallback("ac:a", binding.MailboxID, folder, data.UID, data.UIDValidity)},
-				{Text: msg.BtnSpam, CallbackData: b.buildMailCallback("ac:j", binding.MailboxID, folder, data.UID, data.UIDValidity)},
-			},
-		}
-		var row2 []InlineButton
-		if policy.AllowsSummary() {
-			row2 = append(row2, InlineButton{
-				Text:         msg.BtnAISummary,
-				CallbackData: b.buildMailCallback("sum", binding.MailboxID, folder, data.UID, data.UIDValidity),
-			})
-		}
-		q := fmt.Sprintf("mb=%d&folder=%s&uid=%d", binding.MailboxID, url.QueryEscape(folder), data.UID)
-		if openBtn := b.miniAppButtonWithBase(dc.MiniAppURL, msg.BtnOpenMsgMiniApp, q); openBtn != nil {
-			row2 = append(row2, *openBtn)
-		}
-		if len(row2) > 0 {
-			buttons = append(buttons, row2)
-		}
-
+		buttons := b.cardButtons(dc.MiniAppURL, ref, binding, policy, nil, msg)
 		if err := b.telegram.SendMessage(ctx, botToken, SendMessageRequest{
 			ChatID:      binding.TelegramChatID,
 			Text:        strings.Join(lines, "\n"),
@@ -581,8 +566,11 @@ func (b *Bot) handleLoginAnomaly(ctx context.Context, botToken string, ev EventE
 			continue
 		}
 		matchedMailboxes = append(matchedMailboxes, mb)
-		_, _, notifyLoginAlerts := b.mailboxNotificationPrefs(ctx, mb)
-		if !notifyLoginAlerts {
+		prefs, e := b.mailboxNotificationPrefs(ctx, mb)
+		if e != nil {
+			return e
+		}
+		if !prefs.NotifyLoginAlerts {
 			mutedChats[mb.TelegramChatID] = true
 		}
 	}
@@ -681,8 +669,11 @@ func (b *Bot) handleLoginChallenge(ctx context.Context, botToken string, ev Even
 			continue
 		}
 		matchedMailboxes = append(matchedMailboxes, mb)
-		_, _, notifyLoginAlerts := b.mailboxNotificationPrefs(ctx, mb)
-		if !notifyLoginAlerts {
+		prefs, e := b.mailboxNotificationPrefs(ctx, mb)
+		if e != nil {
+			return e
+		}
+		if !prefs.NotifyLoginAlerts {
 			mutedChats[mb.TelegramChatID] = true
 		}
 	}
@@ -868,23 +859,8 @@ func (b *Bot) handleBackupFailed(ctx context.Context, botToken string, ev EventE
 		}
 		sent[chatID] = struct{}{}
 		msg := msgBundle(locale)
-		target := strings.TrimSpace(data.Target)
-		if target == "" {
-			scope := strings.TrimSpace(data.Scope)
-			runUID := strings.TrimSpace(data.RunUID)
-			switch {
-			case scope != "" && runUID != "":
-				target = scope + " (" + runUID + ")"
-			case scope != "":
-				target = scope
-			case runUID != "":
-				target = runUID
-			default:
-				target = msg.UnknownValue
-			}
-		}
-		text := fmt.Sprintf("<b>%s</b>\n%s: <code>%s</code>\n%s: %s",
-			escHTML(msg.PlatformBackupAlert), escHTML(msg.LabelTarget), escHTML(target), escHTML(msg.LabelError), escHTML(fallbackStr(data.Error, msg.UnknownValue)))
+		// Backup target URLs and diagnostics can include credentials.
+		text := "<b>" + escHTML(msg.PlatformBackupAlert) + "</b>"
 		if err := b.telegram.SendMessage(ctx, botToken, SendMessageRequest{
 			ChatID:      chatID,
 			Text:        text,
@@ -903,11 +879,6 @@ func (b *Bot) handleBackupFailed(ctx context.Context, botToken string, ev EventE
 	for _, chatID := range dc.OpsChatIDs {
 		sendOps(chatID, "zh-CN")
 	}
-	b.mu.RLock()
-	for chatID := range b.opsSet {
-		sendOps(chatID, "zh-CN")
-	}
-	b.mu.RUnlock()
 	return firstErr
 }
 
@@ -934,6 +905,9 @@ func (b *Bot) reply(ctx context.Context, botToken string, chatID int64, text str
 }
 
 func (b *Bot) resolveChatLocale(ctx context.Context, chatID int64, user *TelegramUser) string {
+	if user != nil && strings.TrimSpace(user.LanguageCode) != "" {
+		return NormalizeLocale(user.LanguageCode)
+	}
 	if mailboxes, err := b.backend.ListMailboxes(ctx, chatID); err == nil && len(mailboxes) > 0 {
 		for _, m := range mailboxes {
 			if m.IsDefault && strings.TrimSpace(m.Locale) != "" {
@@ -943,9 +917,6 @@ func (b *Bot) resolveChatLocale(ctx context.Context, chatID int64, user *Telegra
 		if strings.TrimSpace(mailboxes[0].Locale) != "" {
 			return NormalizeLocale(mailboxes[0].Locale)
 		}
-	}
-	if user != nil && strings.TrimSpace(user.LanguageCode) != "" {
-		return NormalizeLocale(user.LanguageCode)
 	}
 	return "zh-CN"
 }
@@ -1006,7 +977,7 @@ func (b *Bot) replyOrEdit(ctx context.Context, botToken string, chatID, messageI
 			Text:        text,
 			Buttons:     buttons,
 			DisableLink: true,
-		}); err == nil {
+		}); err == nil || strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
 			return nil
 		}
 	}
@@ -1025,7 +996,7 @@ func (b *Bot) replyOrEditHTML(ctx context.Context, botToken string, chatID, mess
 			ParseMode:   parseModeHTML,
 			Buttons:     buttons,
 			DisableLink: true,
-		}); err == nil {
+		}); err == nil || strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
 			return nil
 		}
 	}
@@ -1137,7 +1108,10 @@ func (b *Bot) handleNonCommandGuide(ctx context.Context, botToken string, chatID
 		return nil
 	}
 	st, err := b.backend.GetChatStatus(ctx, chatID)
-	if err != nil || (len(st.Mailboxes) == 0 && !st.HasPanel) {
+	if err != nil {
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+	}
+	if len(st.Mailboxes) == 0 && !st.HasPanel {
 		var rows [][]InlineButton
 		if btn := b.miniAppButton(msg.BtnOpenMiniApp, ""); btn != nil {
 			rows = append(rows, []InlineButton{*btn})
@@ -1157,7 +1131,10 @@ func (b *Bot) sendStartMenu(ctx context.Context, botToken string, chatID, editMs
 	if editMsgID == 0 && err == nil {
 		b.syncChatCommands(ctx, botToken, chatID, locale, st)
 	}
-	if err != nil || (len(st.Mailboxes) == 0 && !st.HasPanel) {
+	if err != nil {
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+	}
+	if len(st.Mailboxes) == 0 && !st.HasPanel {
 		var rows [][]InlineButton
 		if btn := b.miniAppButton(msg.BtnOpenMiniApp, ""); btn != nil {
 			rows = append(rows, []InlineButton{*btn})
@@ -1205,7 +1182,9 @@ func (b *Bot) replyRoleHelp(ctx context.Context, botToken string, chatID int64, 
 	}
 	var text string
 	switch {
-	case err != nil || (len(st.Mailboxes) == 0 && !st.HasPanel):
+	case err != nil:
+		text = msg.TemporaryFailure
+	case len(st.Mailboxes) == 0 && !st.HasPanel:
 		text = msg.HelpUnbound
 	case len(st.Mailboxes) > 0:
 		text = msg.HelpMailbox
@@ -1232,24 +1211,7 @@ func (b *Bot) formatOpsStatus(ctx context.Context, chatID int64, includeHomeBtn 
 		return "", nil, err
 	}
 	var sb strings.Builder
-	sb.WriteString(msg.OpsStatusHeader)
-	sb.WriteString("\n" + fmt.Sprintf(msg.OpsQueueDepth, st.QueueDepth, st.DeferredCount))
-	sb.WriteString("\n" + fmt.Sprintf(msg.OpsLastBackup, escHTML(st.LastBackupStatus)))
-	if !st.LastBackupAt.IsZero() {
-		sb.WriteString(" (<i>" + escHTML(st.LastBackupAt.UTC().Format(time.RFC3339)) + "</i>)")
-	}
-	if len(st.ServiceHealth) > 0 {
-		sb.WriteString("\n" + msg.OpsServices)
-		names := make([]string, 0, len(st.ServiceHealth))
-		for svc := range st.ServiceHealth {
-			names = append(names, svc)
-		}
-		sort.Strings(names)
-		for _, svc := range names {
-			sb.WriteString(fmt.Sprintf("\n• <code>%s</code>: %s", escHTML(svc), escHTML(st.ServiceHealth[svc])))
-		}
-	}
-	sb.WriteString(fmt.Sprintf("\n\n<i>%s</i>", fmt.Sprintf(msg.OpsUpdatedAt, b.nowFunc().UTC().Format("15:04:05"))))
+	writeOpsSummary(&sb, st, msg, b.nowFunc())
 	buttons := [][]InlineButton{{{Text: msg.BtnRefresh, CallbackData: "ops:ref"}}}
 	if includeHomeBtn {
 		buttons = append(buttons, []InlineButton{{Text: msg.BtnBackMainMenu, CallbackData: "menu:home"}})
@@ -1296,7 +1258,7 @@ func (b *Bot) renderInboxCard(ctx context.Context, botToken string, chatID, edit
 		if errors.Is(err, ErrScopeNotDelegated) {
 			return b.replyOrEdit(ctx, botToken, chatID, editMsgID, msg.ScopeRebindRequired, nil)
 		}
-		return b.replyOrEdit(ctx, botToken, chatID, editMsgID, fmt.Sprintf(msg.ReadFailed, err.Error()), nil)
+		return b.replyOrEdit(ctx, botToken, chatID, editMsgID, msg.TemporaryFailure, nil)
 	}
 	boxes, _ := b.backend.ListMailboxes(ctx, chatID)
 	uFlag := 0
@@ -1306,6 +1268,9 @@ func (b *Bot) renderInboxCard(ctx context.Context, botToken string, chatID, edit
 		toggleBtn = InlineButton{Text: msg.BtnAllMessages, CallbackData: fmt.Sprintf("inb:%d:0:0", res.MailboxID)}
 	}
 
+	if len(res.Messages) == 0 && page > 0 {
+		return b.renderInboxCard(ctx, botToken, chatID, editMsgID, res.MailboxID, 0, unreadOnly, msg)
+	}
 	if len(res.Messages) == 0 && page == 0 {
 		var rows [][]InlineButton
 		rows = append(rows, []InlineButton{
@@ -1341,7 +1306,7 @@ func (b *Bot) renderInboxCard(ctx context.Context, botToken string, chatID, edit
 		} else {
 			sb.WriteString(fmt.Sprintf("\n%d. %s%s\n   <i>%s</i>", idx+1, escHTML(subj), att, escHTML(m.From)))
 		}
-		if btn := b.miniAppButton(fmt.Sprintf("#%d %s", idx+1, truncateRunes(subj, 18)), fmt.Sprintf("mb=%d&folder=%s&uid=%d", res.MailboxID, url.QueryEscape(fallbackStr(res.Folder, "INBOX")), m.UID)); btn != nil {
+		if btn := b.miniAppButton(fmt.Sprintf("#%d %s", idx+1, truncateRunes(subj, 18)), mailDeepLink(res.MailboxID, fallbackStr(res.Folder, "INBOX"), int64(m.UID), int64(m.UIDValidity))); btn != nil {
 			rows = append(rows, []InlineButton{*btn})
 		}
 	}
@@ -1360,9 +1325,12 @@ func (b *Bot) renderInboxCard(ctx context.Context, botToken string, chatID, edit
 	return b.replyOrEditHTML(ctx, botToken, chatID, editMsgID, sb.String(), rows)
 }
 
-func (b *Bot) renderMailboxesCard(ctx context.Context, botToken string, chatID, editMsgID, confirmUnbindID int64, msg i18nBundle) error {
+func (b *Bot) renderMailboxesCard(ctx context.Context, botToken string, chatID, editMsgID int64, msg i18nBundle) error {
 	boxes, err := b.backend.ListMailboxes(ctx, chatID)
-	if err != nil || len(boxes) == 0 {
+	if err != nil {
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+	}
+	if len(boxes) == 0 {
 		var rows [][]InlineButton
 		if btn := b.miniAppButton(msg.BtnOpenMiniApp, ""); btn != nil {
 			rows = append(rows, []InlineButton{*btn})
@@ -1378,8 +1346,14 @@ func (b *Bot) renderMailboxesCard(ctx context.Context, botToken string, chatID, 
 		if mb.IsDefault {
 			sb.WriteString(msg.MailboxDefaultTag)
 		}
+		prefs, e := b.mailboxNotificationPrefs(ctx, mb)
+		if e != nil {
+			return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+		}
 		if !mb.NotifyEnabled {
 			sb.WriteString(msg.MailboxNotifyOff)
+		} else if !prefs.NotifyNewMail {
+			sb.WriteString(msg.MailboxChannelOff)
 		}
 		var row []InlineButton
 		if !mb.IsDefault {
@@ -1399,17 +1373,7 @@ func (b *Bot) renderMailboxesCard(ctx context.Context, botToken string, chatID, 
 				CallbackData: fmt.Sprintf("mb:mut:%d:1", mb.MailboxID),
 			})
 		}
-		if confirmUnbindID == mb.MailboxID {
-			row = append(row,
-				InlineButton{Text: msg.BtnConfirmUnbind, CallbackData: fmt.Sprintf("mb:unb_y:%d", mb.MailboxID)},
-				InlineButton{Text: msg.BtnCancelBind, CallbackData: fmt.Sprintf("mb:unb_n:%d", mb.MailboxID)},
-			)
-		} else {
-			row = append(row, InlineButton{
-				Text:         msg.BtnUnbind,
-				CallbackData: fmt.Sprintf("mb:unb:%d", mb.MailboxID),
-			})
-		}
+		row = append(row, InlineButton{Text: msg.BtnUnbind, CallbackData: fmt.Sprintf("mb:unb:%d", mb.MailboxID)})
 		rows = append(rows, row)
 	}
 	if btn := b.miniAppButton(msg.BtnOpenMiniApp, ""); btn != nil {
@@ -1450,7 +1414,10 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 			return nil
 		}
 		sess, err := b.backend.GetSession(ctx, chatID)
-		if err == nil && sess != nil && sess.Mode == "reply" {
+		if err != nil {
+			return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+		}
+		if sess != nil && sess.Mode == "reply" {
 			return b.handleConversationalReply(ctx, botToken, chatID, locale, sess, text)
 		}
 		return b.handleNonCommandGuide(ctx, botToken, chatID, msg)
@@ -1476,7 +1443,7 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 				if errors.Is(err, ErrUnauthorizedOps) {
 					return b.reply(ctx, botToken, chatID, msg.OpsUnauthorized)
 				}
-				return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.OpsFailed, err.Error()))
+				return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.OpsFailed, msg.UnknownValue))
 			}
 			return b.replyWithButtonsHTML(ctx, botToken, chatID, outText, buttons)
 		case "/help":
@@ -1528,14 +1495,17 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 			if errors.Is(err, ErrUnauthorizedOps) {
 				return b.reply(ctx, botToken, chatID, msg.OpsUnauthorized)
 			}
-			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.OpsFailed, err.Error()))
+			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.OpsFailed, msg.UnknownValue))
 		}
 		return b.replyWithButtonsHTML(ctx, botToken, chatID, outText, buttons)
 	}
 
 	// Unbound user allowlist: block all remaining commands until bound.
 	st, stErr := b.backend.GetChatStatus(ctx, chatID)
-	if stErr != nil || (len(st.Mailboxes) == 0 && !st.HasPanel) {
+	if stErr != nil {
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+	}
+	if len(st.Mailboxes) == 0 && !st.HasPanel {
 		return b.sendBindRequired(ctx, botToken, chatID, msg)
 	}
 
@@ -1565,7 +1535,7 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 		return b.renderInboxCard(ctx, botToken, chatID, 0, 0, 0, false, msg)
 
 	case "/mailboxes":
-		return b.renderMailboxesCard(ctx, botToken, chatID, 0, 0, msg)
+		return b.renderMailboxesCard(ctx, botToken, chatID, 0, msg)
 
 	case "/use":
 		if len(fields) < 2 {
@@ -1576,16 +1546,23 @@ func (b *Bot) handleMessage(ctx context.Context, msgObj *TelegramMessage) error 
 			Email:          fields[1],
 		})
 		if err != nil {
-			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.UseFailed, err.Error()))
+			return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
 		}
 		outMsg := msgBundle(fallbackStr(mb.Locale, locale))
 		return b.reply(ctx, botToken, chatID, fmt.Sprintf(outMsg.UseSuccess, mb.MailboxAddress))
 
 	case "/cancel":
-		if err := b.backend.DeleteSession(ctx, chatID); err != nil {
-			return b.reply(ctx, botToken, chatID, msg.CancelNone)
+		sess, err := b.backend.GetSession(ctx, chatID)
+		if err != nil {
+			return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
 		}
-		return b.reply(ctx, botToken, chatID, msg.CancelSuccess)
+		if sess == nil {
+			return b.reply(ctx, botToken, chatID, msg.CancelNone+"\n"+msg.PendingCancel)
+		}
+		if err := b.backend.DeleteSession(ctx, chatID); err != nil {
+			return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+		}
+		return b.reply(ctx, botToken, chatID, msg.CancelSuccess+"\n"+msg.PendingCancel)
 
 	case "/compose", "/send":
 		raw := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
@@ -1628,7 +1605,7 @@ func (b *Bot) handleBindPreview(ctx context.Context, botToken string, chatID, tg
 	prev, err := b.backend.PreviewBindToken(ctx, trimmed)
 	msg := msgBundle(fallbackStr(prev.Locale, fallbackLocale))
 	if err != nil {
-		return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.BindFailed, err.Error()))
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
 	}
 
 	confirmID := newConfirmID()
@@ -1687,6 +1664,7 @@ func (b *Bot) handleConversationalReply(ctx context.Context, botToken string, ch
 		ReplyFolder:      sess.ReplyFolder,
 		ReplyUID:         sess.ReplyUID,
 		ReplyUIDValidity: sess.ReplyUIDValidity,
+		InReplyToMsgID:   sess.ReplyMessageID, LinkID: sess.LinkID,
 	}
 	return b.sendMailConfirmCard(ctx, botToken, chatID, chatID, locale, fromAddr, req, true, msg)
 }
@@ -1745,6 +1723,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 
 		res, err := b.backend.ConsumeBindToken(ctx, BindConsumeRequest{
 			Token:            entry.Token,
+			Locale:           entry.Locale,
 			TelegramChatID:   chatID,
 			TelegramUserID:   entry.TGUserID,
 			TelegramUsername: entry.Username,
@@ -1752,8 +1731,8 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		outLocale := fallbackStr(res.Locale, entry.Locale)
 		outMsg := msgBundle(outLocale)
 		if err != nil {
-			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(outMsg.BindFailed, err.Error()))
-			return b.replyOrEdit(ctx, botToken, chatID, msgID, fmt.Sprintf(outMsg.BindFailed, err.Error()), nil)
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.TemporaryFailure, nil)
 		}
 		var rows [][]InlineButton
 		if freshSt, stErr := b.backend.GetChatStatus(ctx, chatID); stErr == nil {
@@ -1799,7 +1778,10 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			return b.sendStartMenu(ctx, botToken, chatID, msgID, locale, msg)
 		case "inbox":
 			st, stErr := b.backend.GetChatStatus(ctx, chatID)
-			if stErr != nil || len(st.Mailboxes) == 0 {
+			if stErr != nil {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+			}
+			if len(st.Mailboxes) == 0 {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
 			}
@@ -1807,12 +1789,15 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			return b.renderInboxCard(ctx, botToken, chatID, msgID, 0, 0, false, msg)
 		case "mailboxes":
 			st, stErr := b.backend.GetChatStatus(ctx, chatID)
-			if stErr != nil || len(st.Mailboxes) == 0 {
+			if stErr != nil {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+			}
+			if len(st.Mailboxes) == 0 {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
 			}
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
-			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, 0, msg)
+			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, msg)
 		case "ops":
 			// Authorize before touching the backend (F-57b2e1374d).
 			if !b.isOpsChat(chatID) {
@@ -1823,7 +1808,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 				if errors.Is(err, ErrUnauthorizedOps) {
 					return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.OpsUnauthorized)
 				}
-				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.OpsFailed, err.Error()))
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.OpsFailed, msg.UnknownValue))
 			}
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
 			return b.replyOrEditHTML(ctx, botToken, chatID, msgID, outText, buttons)
@@ -1841,17 +1826,24 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			if errors.Is(err, ErrUnauthorizedOps) {
 				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.OpsUnauthorized)
 			}
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.OpsFailed, err.Error()))
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.OpsFailed, msg.UnknownValue))
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.MenuUpdated)
 		return b.replyOrEditHTML(ctx, botToken, chatID, msgID, outText, buttons)
 
+	case "q":
+		return b.handleChatQueue(ctx, botToken, cb, parts, msg)
+	case "grant":
+		return b.replyAcknowledged(ctx, botToken, cb, msg.ScopeRebindRequired)
 	case "inb":
 		if len(parts) < 3 {
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
 		st, stErr := b.backend.GetChatStatus(ctx, chatID)
-		if stErr != nil || len(st.Mailboxes) == 0 {
+		if stErr != nil {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+		}
+		if len(st.Mailboxes) == 0 {
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
 			return b.sendBindRequired(ctx, botToken, chatID, msg)
 		}
@@ -1866,7 +1858,10 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
 		st, stErr := b.backend.GetChatStatus(ctx, chatID)
-		if stErr != nil || len(st.Mailboxes) == 0 {
+		if stErr != nil {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+		}
+		if len(st.Mailboxes) == 0 {
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BindRequired)
 			return b.sendBindRequired(ctx, botToken, chatID, msg)
 		}
@@ -1877,73 +1872,45 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		switch parts[1] {
 		case "def":
 			if _, err := b.backend.UseMailbox(ctx, UseMailboxRequest{TelegramChatID: chatID, MailboxID: mbID}); err != nil {
-				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.UseFailed, err.Error()))
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
 			}
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.MenuUpdated)
-			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, 0, msg)
+			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, msg)
 		case "mut":
 			if len(parts) < 4 {
 				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 			}
 			enable := parts[3] == "1"
 			if _, err := b.backend.ToggleMailboxNotify(ctx, chatID, mbID, enable); err != nil {
-				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.ActionFailed, err.Error()))
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
 			}
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.MenuUpdated)
-			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, 0, msg)
+			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, msg)
 		case "unb":
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
-			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, mbID, msg)
-		case "unb_n":
-			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
-			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, 0, msg)
-		case "unb_y":
-			if _, err := b.backend.Unbind(ctx, UnbindRequest{TelegramChatID: chatID, Target: strconv.FormatInt(mbID, 10)}); err != nil {
-				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.UnbindFailed, err.Error()))
-			}
-			if freshSt, stErr := b.backend.GetChatStatus(ctx, chatID); stErr == nil {
-				b.syncChatCommands(ctx, botToken, chatID, locale, freshSt)
-			}
-			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.MenuUpdated)
-			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, 0, msg)
+			return b.promptUnbindTargetConfirm(ctx, botToken, chatID, msgID, cb.From.ID, locale, st, parts[2], msg)
+		case "unb_y", "unb_n":
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmExpired)
+			return b.renderMailboxesCard(ctx, botToken, chatID, msgID, msg)
 		default:
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
-	case "sum":
+	case "sum", "sumq", "sqz", "sqe":
 		ref, ok := b.parseMailCallbackRef(chatID, parts[1:])
 		if !ok {
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.MailChanged)
+		}
+		ref.Language = locale
+		ref.ReadOnly = parts[0] != "sum"
+		if parts[0] == "sqe" {
+			ref.Language = "en"
+		} else if parts[0] == "sqz" {
+			ref.Language = "zh-CN"
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.FetchingSummary)
-		return b.handleSummarizeMail(ctx, botToken, chatID, ref, parts[1:], msg)
-
+		return b.handleSummarizeMail(ctx, botToken, chatID, ref, msg)
 	case "ai_ok":
-		ref, ok := b.parseMailCallbackRef(chatID, parts[1:])
-		if !ok {
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
-		}
-		granter, ok := b.backend.(AISummaryConsentGranter)
-		if !ok {
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.AISummaryUnavailable)
-		}
-		if err := granter.GrantAISummaryConsent(ctx, chatID, ref.MailboxID); err != nil {
-			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.AISummaryUnavailable)
-			switch {
-			case errors.Is(err, ErrNotBound):
-				return b.sendBindRequired(ctx, botToken, chatID, msg)
-			case errors.Is(err, ErrScopeNotDelegated):
-				return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
-			case errors.Is(err, ErrAINotConfigured):
-				return b.reply(ctx, botToken, chatID, msg.AISummaryNotConfigured)
-			case errors.Is(err, ErrPolicyDenied):
-				return b.reply(ctx, botToken, chatID, msg.AISummaryDisabled)
-			default:
-				return b.reply(ctx, botToken, chatID, msg.AISummaryUnavailable)
-			}
-		}
-		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.AISummaryConsentGranted)
-		return b.handleSummarizeMail(ctx, botToken, chatID, ref, parts[1:], msg)
-
+		return b.expireCard(ctx, botToken, cb, msg)
 	case "rd":
 		ref, ok := b.parseMailCallbackRef(chatID, parts[1:])
 		if !ok {
@@ -1961,7 +1928,10 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			if errors.Is(err, ErrPolicyDenied) {
 				return b.reply(ctx, botToken, chatID, msg.ReadDisabled)
 			}
-			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.ReadFailed, err.Error()))
+			if errors.Is(err, errMailChanged) {
+				return b.reply(ctx, botToken, chatID, msg.MailChanged)
+			}
+			return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
 		}
 		body := m.BodyText
 		truncated := false
@@ -1978,7 +1948,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			text += fmt.Sprintf("<i>%s</i>", escHTML(msg.BodyTruncatedHint))
 		}
 		var rows [][]InlineButton
-		if btn := b.miniAppButton(msg.BtnOpenMsgMiniApp, fmt.Sprintf("mb=%d&folder=%s&uid=%d", ref.MailboxID, url.QueryEscape(ref.Folder), ref.UID)); btn != nil {
+		if btn := b.miniAppButton(msg.BtnOpenMsgMiniApp, mailDeepLink(ref.MailboxID, ref.Folder, ref.UID, ref.UIDValidity)); btn != nil {
 			rows = append(rows, []InlineButton{*btn})
 		}
 		return b.replyWithButtonsHTML(ctx, botToken, chatID, text, rows)
@@ -2003,7 +1973,14 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 				return b.reply(ctx, botToken, chatID, msg.SendDisabled)
 			}
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
-			return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.ReadFailed, err.Error()))
+			if errors.Is(err, errMailChanged) {
+				return b.reply(ctx, botToken, chatID, msg.MailChanged)
+			}
+			return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+		}
+		replyLink, e := b.chatMailbox(ctx, chatID, ref.MailboxID)
+		if e != nil || !HasDelegatedScope(replyLink.DelegatedScopes, ScopeMailSend) || !b.chatPolicy(ctx, replyLink).AllowsSend() {
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.SendDisabled)
 		}
 		replySubject := m.Subject
 		if !strings.HasPrefix(strings.ToLower(replySubject), "re:") {
@@ -2018,9 +1995,10 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			ReplyUID:         ref.UID,
 			ReplyUIDValidity: ref.UIDValidity,
 			ReplyToAddress:   m.From,
-			ReplySubject:     replySubject,
+			ReplyMessageID:   m.ID, LinkID: replyLink.ID,
+			ReplySubject: replySubject,
 		}); err != nil {
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.ActionFailed, err.Error()))
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.BtnReply)
 		return b.reply(ctx, botToken, chatID, fmt.Sprintf(msg.ReplyPrompt, m.From, replySubject))
@@ -2031,11 +2009,35 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		}
 		ref, ok := b.parseMailCallbackRef(chatID, parts[2:])
 		if !ok {
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+			return b.staleMessage(ctx, botToken, cb, msg)
+		}
+		// A refresh must preserve the status-only action and its original
+		// target language. Never accept the old keyboard as a mail target.
+		if markup := cb.Message.ReplyMarkup; markup != nil {
+			target := strings.Join(parts[2:], ":")
+			for _, row := range markup.Buttons {
+				for _, button := range row {
+					switch button.CallbackData {
+					case "sqe:" + target:
+						ref.ReadOnly, ref.Language = true, "en"
+					case "sqz:" + target:
+						ref.ReadOnly, ref.Language = true, "zh-CN"
+					}
+				}
+			}
 		}
 		if parts[1] == "j" {
+			mb, e := b.chatMailbox(ctx, chatID, ref.MailboxID)
+			if e != nil {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+			}
+			if !HasDelegatedScope(mb.DelegatedScopes, ScopeMailWrite) {
+				_ = b.refreshCard(ctx, botToken, cb, ref, "", msg)
+				return b.replyAcknowledged(ctx, botToken, cb, msg.ScopeRebindRequired)
+			}
 			confirmID := newConfirmID()
-			b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+			if !b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+				LinkIDs: []int64{mb.ID}, Entities: cb.Message.Entities,
 				Kind:      "spam",
 				ChatID:    chatID,
 				TGUserID:  cb.From.ID,
@@ -2043,9 +2045,11 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 				ExpiresAt: b.nowFunc().Add(confirmActionTTL),
 				MailRef:   &ref,
 				OrigText:  cb.Message.Text,
-			})
+			}) {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+			}
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
-			confirmText := escHTML(cb.Message.Text) + "\n\n<i>" + escHTML(msg.SpamConfirmHint) + "</i>"
+			confirmText := cardHTML(cb.Message.Text, cb.Message.Entities) + "\n\n<i>" + escHTML(msg.SpamConfirmHint) + "</i>"
 			buttons := [][]InlineButton{
 				{
 					{Text: msg.BtnConfirmSpam, CallbackData: "cf:y:" + confirmID},
@@ -2071,24 +2075,18 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 				return b.sendBindRequired(ctx, botToken, chatID, msg)
 			}
 			if errors.Is(err, ErrScopeNotDelegated) || errors.Is(err, ErrPolicyDenied) {
+				_ = b.refreshCard(ctx, botToken, cb, ref, "", msg)
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ScopeRebindRequired)
 				return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
 			}
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.ActionFailed, err.Error()))
+			if errors.Is(err, errMailChanged) {
+				return b.staleMessage(ctx, botToken, cb, msg)
+			}
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, ackText)
 		if msgID > 0 && strings.TrimSpace(cb.Message.Text) != "" {
-			actionCode := parts[1]
-			updatedText, doneActions := formatUpdatedMailActionCard(cb.Message.Text, actionCode, msg)
-			updatedButtons := b.buildMailActionButtons(actionCode, ref, doneActions, msg)
-			_ = b.telegram.EditMessageText(ctx, botToken, EditMessageRequest{
-				ChatID:      chatID,
-				MessageID:   msgID,
-				Text:        updatedText,
-				ParseMode:   parseModeHTML,
-				Buttons:     updatedButtons,
-				DisableLink: true,
-			})
+			return b.refreshCard(ctx, botToken, cb, ref, parts[1], msg)
 		}
 		return nil
 
@@ -2109,7 +2107,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 		approved := parts[1] == "y"
 		if approved {
 			confirmID := newConfirmID()
-			b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+			if !b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
 				Kind:               "mfa_approve",
 				ChatID:             chatID,
 				TGUserID:           cb.From.ID,
@@ -2121,9 +2119,11 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 				ChallengeScope:     target.RequiredScope,
 				ChallengeExpiresAt: target.ExpiresAt,
 				OrigText:           cb.Message.Text,
-			})
+			}) {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+			}
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, "")
-			confirmText := escHTML(cb.Message.Text) + "\n\n<i>" + escHTML(msg.MFAApproveConfirmHint) + "</i>"
+			confirmText := cardHTML(cb.Message.Text, cb.Message.Entities) + "\n\n<i>" + escHTML(msg.MFAApproveConfirmHint) + "</i>"
 			buttons := [][]InlineButton{
 				{
 					{Text: msg.BtnConfirmApprove, CallbackData: "cf:y:" + confirmID},
@@ -2137,7 +2137,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 			TelegramChatID: chatID,
 			Approved:       false,
 		}); err != nil {
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(msg.AuthFailed, err.Error()))
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
 		}
 		statusText := msg.AuthDenied
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, statusText)
@@ -2158,7 +2158,7 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 }
 
 func newConfirmID() string {
-	var rnd [6]byte
+	var rnd [16]byte
 	_, _ = rand.Read(rnd[:])
 	return hex.EncodeToString(rnd[:])
 }
@@ -2206,13 +2206,12 @@ func (b *Bot) deletePendingBind(ctx context.Context, id string) {
 	b.mu.Unlock()
 }
 
-func (b *Bot) savePendingConfirm(ctx context.Context, id string, entry pendingConfirmEntry) {
+func (b *Bot) savePendingConfirm(ctx context.Context, id string, entry pendingConfirmEntry) bool {
 	if kv, ok := b.backend.(pendingStateKV); ok {
 		if raw, err := json.Marshal(entry); err == nil {
-			if err := kv.PutPendingState(ctx, "cf:"+id, raw, int64(confirmActionTTL.Seconds())); err == nil {
-				return
-			}
+			return kv.PutPendingState(ctx, "cf:"+id, raw, int64(confirmActionTTL.Seconds())) == nil
 		}
+		return false
 	}
 	now := b.nowFunc()
 	b.mu.Lock()
@@ -2223,21 +2222,25 @@ func (b *Bot) savePendingConfirm(ctx context.Context, id string, entry pendingCo
 	}
 	b.pendingConfirms[id] = entry
 	b.mu.Unlock()
+	return true
 }
 
-func (b *Bot) peekPendingConfirm(ctx context.Context, id string) (pendingConfirmEntry, bool) {
+func (b *Bot) peekPendingConfirm(ctx context.Context, id string) (pendingConfirmEntry, bool, error) {
 	if kv, ok := b.backend.(pendingStateKV); ok {
-		if raw, found, err := kv.GetPendingState(ctx, "cf:"+id); err == nil && found && len(raw) > 0 {
-			var entry pendingConfirmEntry
-			if json.Unmarshal(raw, &entry) == nil {
-				return entry, true
-			}
+		raw, found, err := kv.GetPendingState(ctx, "cf:"+id)
+		if err != nil || !found {
+			return pendingConfirmEntry{}, false, err
 		}
+		var entry pendingConfirmEntry
+		if err = json.Unmarshal(raw, &entry); err != nil {
+			return pendingConfirmEntry{}, false, err
+		}
+		return entry, true, nil
 	}
 	b.mu.RLock()
 	entry, ok := b.pendingConfirms[id]
 	b.mu.RUnlock()
-	return entry, ok
+	return entry, ok, nil
 }
 
 func (b *Bot) deletePendingConfirm(ctx context.Context, id string) {
@@ -2405,7 +2408,8 @@ func (b *Bot) promptUnbindTargetConfirm(ctx context.Context, botToken string, ch
 	}
 
 	confirmID := newConfirmID()
-	b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+	if !b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+		LinkIDs:      unbindSnapshot(st.Mailboxes, trimmed),
 		Kind:         "unbind",
 		ChatID:       chatID,
 		TGUserID:     tgUserID,
@@ -2413,7 +2417,9 @@ func (b *Bot) promptUnbindTargetConfirm(ctx context.Context, botToken string, ch
 		ExpiresAt:    b.nowFunc().Add(confirmActionTTL),
 		UnbindTarget: trimmed,
 		UnbindCount:  count,
-	})
+	}) {
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+	}
 	buttons := [][]InlineButton{{
 		{Text: msg.BtnConfirmUnbind, CallbackData: "cf:y:" + confirmID},
 		{Text: msg.BtnCancelBind, CallbackData: "cf:n:" + confirmID},
@@ -2433,7 +2439,10 @@ func (b *Bot) handleUnbindPickerCallback(ctx context.Context, botToken string, c
 		return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.UnbindCancelled, nil)
 	}
 	st, err := b.backend.GetChatStatus(ctx, chatID)
-	if err != nil || (len(st.Mailboxes) == 0 && !st.HasPanel) {
+	if err != nil {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+	}
+	if len(st.Mailboxes) == 0 && !st.HasPanel {
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.UnbindNone)
 		return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.UnbindNone, nil)
 	}
@@ -2453,9 +2462,23 @@ func (b *Bot) handleUnbindPickerCallback(ctx context.Context, botToken string, c
 }
 
 func (b *Bot) sendMailConfirmCard(ctx context.Context, botToken string, chatID, tgUserID int64, locale, fromAddr string, req SendMailRequest, isReply bool, msg i18nBundle) error {
+	mb, e := b.chatMailbox(ctx, chatID, req.MailboxID)
+	if e != nil {
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+	}
+	if (isReply && req.LinkID == 0 && mb.ID > 0) || (req.LinkID != 0 && req.LinkID != mb.ID) {
+		return b.reply(ctx, botToken, chatID, msg.ConfirmExpired)
+	}
+	if !b.chatPolicy(ctx, mb).AllowsSend() {
+		return b.reply(ctx, botToken, chatID, msg.SendDisabled)
+	}
+	if !HasDelegatedScope(mb.DelegatedScopes, ScopeMailSend) {
+		return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
+	}
 	confirmID := newConfirmID()
+	req.Key, req.LinkID = confirmID, mb.ID
 	reqCopy := req
-	b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
+	if !b.savePendingConfirm(ctx, confirmID, pendingConfirmEntry{
 		Kind:        "send",
 		ChatID:      chatID,
 		TGUserID:    tgUserID,
@@ -2464,7 +2487,9 @@ func (b *Bot) sendMailConfirmCard(ctx context.Context, botToken string, chatID, 
 		SendReq:     &reqCopy,
 		FromAddress: fromAddr,
 		IsReply:     isReply,
-	})
+	}) {
+		return b.reply(ctx, botToken, chatID, msg.TemporaryFailure)
+	}
 	fromDisplay := fallbackStr(fromAddr, msg.UnknownValue)
 	toDisplay := strings.Join(req.To, ", ")
 	subjDisplay := fallbackStr(strings.TrimSpace(req.Subject), msg.NoSubject)
@@ -2490,14 +2515,39 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 	chatID := cb.Message.Chat.ID
 	msgID := cb.Message.MessageID
 	confirmID := parts[2]
-	entry, ok := b.peekPendingConfirm(ctx, confirmID)
+	entry, ok, err := b.peekPendingConfirm(ctx, confirmID)
+	if err != nil {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+	}
 	authorized := ok && entry.ChatID == chatID && (entry.TGUserID == 0 || cb.From.ID == 0 || cb.From.ID == entry.TGUserID)
+	if !ok {
+		// A replay must not replace an already published receipt or its undo button.
+		if kv, ok := b.backend.(pendingStateKV); ok {
+			_, claimed, e := kv.GetPendingState(ctx, "claimed:"+confirmID)
+			if e != nil {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+			}
+			if claimed {
+				return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmExpired)
+			}
+		}
+		return b.expireCard(ctx, botToken, cb, msg)
+	}
 	if !authorized {
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmExpired)
 		return nil
 	}
-	b.deletePendingConfirm(ctx, confirmID)
-	if b.nowFunc().After(entry.ExpiresAt) {
+	if parts[1] != "y" && parts[1] != "n" {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
+	}
+	claimed, err := b.claimConfirmation(ctx, confirmID)
+	if err != nil {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
+	}
+	if !claimed {
+		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmExpired)
+	}
+	if !b.nowFunc().Before(entry.ExpiresAt) {
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmExpired)
 		return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.ConfirmExpired, nil)
 	}
@@ -2511,12 +2561,17 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 		case "unbind":
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.UnbindCancelled)
 			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.UnbindCancelled, nil)
+		case "ai":
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.ConfirmCancelled)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, msg.ConfirmCancelled, nil)
 		case "spam":
 			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ConfirmCancelled)
 			if entry.MailRef != nil {
-				_, _, doneActions := splitActionBadgeFooter(entry.OrigText)
-				buttons := b.buildMailActionButtons("", *entry.MailRef, doneActions, entryMsg)
-				return b.replyOrEditHTML(ctx, botToken, chatID, msgID, escHTML(entry.OrigText), buttons)
+				original := *cb.Message
+				original.Text, original.Entities = entry.OrigText, entry.Entities
+				copyCB := *cb
+				copyCB.Message = &original
+				return b.refreshCard(ctx, botToken, &copyCB, *entry.MailRef, "", entryMsg)
 			}
 			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.ConfirmCancelled, nil)
 		case "mfa_approve":
@@ -2555,10 +2610,14 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 		res, err := b.backend.Unbind(ctx, UnbindRequest{
 			TelegramChatID: chatID,
 			Target:         entry.UnbindTarget,
+			LinkIDs:        entry.LinkIDs,
 		})
+		if errors.Is(err, ErrNotBound) {
+			return b.expireCard(ctx, botToken, cb, entryMsg)
+		}
 		if err != nil {
-			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(entryMsg.UnbindFailed, err.Error()))
-			return b.replyOrEdit(ctx, botToken, chatID, msgID, fmt.Sprintf(entryMsg.UnbindFailed, err.Error()), nil)
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.TemporaryFailure)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.TemporaryFailure, nil)
 		}
 		outLocale := fallbackStr(res.Locale, entry.Locale)
 		outMsg := msgBundle(outLocale)
@@ -2577,22 +2636,33 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 		if entry.MailRef == nil {
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
+		mb, err := b.chatMailbox(ctx, chatID, entry.MailRef.MailboxID)
+		if err != nil || !slices.Equal(entry.LinkIDs, []int64{mb.ID}) {
+			return b.expireCard(ctx, botToken, cb, msg)
+		}
 		if err := b.backend.MailAction(ctx, "spam", *entry.MailRef); err != nil {
 			if errors.Is(err, ErrNotBound) {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.BindRequired)
-				return b.sendBindRequired(ctx, botToken, chatID, entryMsg)
+				return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.BindRequired, nil)
 			}
 			if errors.Is(err, ErrScopeNotDelegated) || errors.Is(err, ErrPolicyDenied) {
 				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ScopeRebindRequired)
-				return b.reply(ctx, botToken, chatID, entryMsg.ScopeRebindRequired)
+				return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.ScopeRebindRequired, nil)
 			}
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(entryMsg.ActionFailed, err.Error()))
+			if errors.Is(err, errMailChanged) {
+				return b.staleMessage(ctx, botToken, cb, entryMsg)
+			}
+			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.TemporaryFailure)
+			return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.TemporaryFailure, nil)
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ActionSpam)
-		updatedText, doneActions := formatUpdatedMailActionCard(entry.OrigText, "j", entryMsg)
-		updatedButtons := b.buildMailActionButtons("j", *entry.MailRef, doneActions, entryMsg)
-		return b.replyOrEditHTML(ctx, botToken, chatID, msgID, updatedText, updatedButtons)
-
+		original := *cb.Message
+		original.Text, original.Entities = entry.OrigText, entry.Entities
+		copyCB := *cb
+		copyCB.Message = &original
+		return b.refreshCard(ctx, botToken, &copyCB, *entry.MailRef, "j", entryMsg)
+	case "ai":
+		return b.confirmSummary(ctx, botToken, cb, entry, entryMsg)
 	case "mfa_approve":
 		// Re-query the chat's current bindings and delegated scope: the responder
 		// may have been revoked or unbound after the challenge was delivered or
@@ -2617,7 +2687,7 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 			TelegramChatID: chatID,
 			Approved:       true,
 		}); err != nil {
-			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(entryMsg.AuthFailed, err.Error()))
+			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.TemporaryFailure)
 		}
 		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.AuthApproved)
 		return b.replyOrEditHTML(ctx, botToken, chatID, msgID, escHTML(entry.OrigText)+"\n\n<b>"+escHTML(entryMsg.AuthApproved)+"</b>", nil)
@@ -2626,36 +2696,10 @@ func (b *Bot) handleConfirmCallback(ctx context.Context, botToken string, cb *Te
 		if entry.SendReq == nil {
 			return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
 		}
-		res, err := b.backend.SendMail(ctx, *entry.SendReq)
 		if entry.IsReply {
 			_ = b.backend.DeleteSession(ctx, chatID)
 		}
-		if err != nil {
-			if errors.Is(err, ErrScopeNotDelegated) {
-				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.ScopeRebindRequired)
-				return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.ScopeRebindRequired, nil)
-			}
-			if errors.Is(err, ErrPolicyDenied) {
-				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.SendDisabled)
-				return b.replyOrEdit(ctx, botToken, chatID, msgID, entryMsg.SendDisabled, nil)
-			}
-			if errors.Is(err, ErrNotBound) {
-				_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, entryMsg.BindRequired)
-				return b.sendBindRequired(ctx, botToken, chatID, entryMsg)
-			}
-			errMsg := entryMsg.SendFailed
-			if entry.IsReply {
-				errMsg = entryMsg.ReplyFailed
-			}
-			_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, fmt.Sprintf(errMsg, err.Error()))
-			return b.replyOrEdit(ctx, botToken, chatID, msgID, fmt.Sprintf(errMsg, err.Error()), nil)
-		}
-		okText := fmt.Sprintf(entryMsg.SendSuccess, res.MessageID)
-		if entry.IsReply {
-			okText = fmt.Sprintf(entryMsg.ReplySent, res.MessageID)
-		}
-		_ = b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, okText)
-		return b.replyOrEdit(ctx, botToken, chatID, msgID, okText, nil)
+		return b.submitChatMail(ctx, botToken, cb, *entry.SendReq, entryMsg)
 
 	default:
 		return b.telegram.AnswerCallbackQuery(ctx, botToken, cb.ID, msg.InvalidAction)
@@ -2714,104 +2758,6 @@ func splitActionBadgeFooter(text string) (body string, existingBadges []string, 
 	return text[:idx], segs, doneActions
 }
 
-func formatUpdatedMailActionCard(existingText, actionCode string, msg i18nBundle) (string, map[string]bool) {
-	body, existingBadges, doneActions := splitActionBadgeFooter(existingText)
-	newBadge := actionBadgeFor(actionCode, msg)
-	if actionCode == "a" || actionCode == "j" {
-		doneActions = map[string]bool{actionCode: true}
-		return escHTML(body) + "\n\n<i>" + escHTML(newBadge) + "</i>", doneActions
-	}
-	badges := make([]string, 0, len(existingBadges)+1)
-	badges = append(badges, existingBadges...)
-	if !doneActions[actionCode] && !slices.Contains(badges, newBadge) {
-		badges = append(badges, newBadge)
-	}
-	doneActions[actionCode] = true
-	return escHTML(body) + "\n\n<i>" + escHTML(strings.Join(badges, " · ")) + "</i>", doneActions
-}
-
-func (b *Bot) buildMailActionButtons(actionCode string, ref MailRef, doneActions map[string]bool, msg i18nBundle) [][]InlineButton {
-	folder := fallbackStr(ref.Folder, "INBOX")
-
-	if actionCode == "a" || actionCode == "j" {
-		// The message was moved out of its original folder so its old UID is no longer valid.
-		// Point the Mini App button directly to the destination folder instead of a dead UID.
-		destFolder := "Archive"
-		if actionCode == "j" {
-			destFolder = "Spam"
-		}
-		movedQ := fmt.Sprintf("mb=%d&folder=%s", ref.MailboxID, url.QueryEscape(destFolder))
-		if movedBtn := b.miniAppButton(msg.BtnOpenMiniApp, movedQ); movedBtn != nil {
-			return [][]InlineButton{{*movedBtn}}
-		}
-		return [][]InlineButton{}
-	}
-
-	q := fmt.Sprintf("mb=%d&folder=%s&uid=%d", ref.MailboxID, url.QueryEscape(folder), ref.UID)
-	openBtn := b.miniAppButton(msg.BtnOpenMsgMiniApp, q)
-
-	var triage []InlineButton
-	if !doneActions["r"] {
-		triage = append(triage, InlineButton{
-			Text:         msg.BtnMarkRead,
-			CallbackData: b.buildMailCallback("ac:r", ref.MailboxID, folder, ref.UID, ref.UIDValidity),
-		})
-	}
-	if !doneActions["s"] {
-		triage = append(triage, InlineButton{
-			Text:         msg.BtnStar,
-			CallbackData: b.buildMailCallback("ac:s", ref.MailboxID, folder, ref.UID, ref.UIDValidity),
-		})
-	}
-	triage = append(triage,
-		InlineButton{
-			Text:         msg.BtnArchive,
-			CallbackData: b.buildMailCallback("ac:a", ref.MailboxID, folder, ref.UID, ref.UIDValidity),
-		},
-		InlineButton{
-			Text:         msg.BtnSpam,
-			CallbackData: b.buildMailCallback("ac:j", ref.MailboxID, folder, ref.UID, ref.UIDValidity),
-		},
-	)
-
-	rows := [][]InlineButton{triage}
-	if openBtn != nil {
-		rows = append(rows, []InlineButton{*openBtn})
-	}
-	return rows
-}
-
-func (b *Bot) handleSummarizeMail(ctx context.Context, botToken string, chatID int64, ref MailRef, refArgs []string, msg i18nBundle) error {
-	res, err := b.backend.SummarizeMail(ctx, ref)
-	if err != nil {
-		switch {
-		case errors.Is(err, ErrNotBound):
-			return b.sendBindRequired(ctx, botToken, chatID, msg)
-		case errors.Is(err, ErrScopeNotDelegated):
-			return b.reply(ctx, botToken, chatID, msg.ScopeRebindRequired)
-		case errors.Is(err, ErrAIConsentRequired), errors.Is(err, ErrAIDelegationRequired):
-			if _, ok := b.backend.(AISummaryConsentGranter); ok {
-				cbData := "ai_ok:" + strings.Join(refArgs, ":")
-				return b.replyWithButtons(ctx, botToken, chatID, msg.AISummaryConsentPrompt, [][]InlineButton{
-					{{Text: msg.BtnConfirmAIConsent, CallbackData: cbData}},
-				})
-			}
-			return b.reply(ctx, botToken, chatID, msg.AISummaryConsentPrompt)
-		case errors.Is(err, ErrAINotConfigured):
-			return b.reply(ctx, botToken, chatID, msg.AISummaryNotConfigured)
-		case errors.Is(err, ErrAIUnavailable):
-			return b.reply(ctx, botToken, chatID, msg.AISummaryUnavailable)
-		case errors.Is(err, ErrPolicyDenied):
-			return b.reply(ctx, botToken, chatID, msg.AISummaryDisabled)
-		case errors.Is(err, ErrQuotaExceeded):
-			return b.reply(ctx, botToken, chatID, msg.AISummaryQuotaExceed)
-		default:
-			return b.reply(ctx, botToken, chatID, msg.AISummaryUnavailable)
-		}
-	}
-	return b.replyHTML(ctx, botToken, chatID, fmt.Sprintf("<b>%s</b>\n<blockquote>%s</blockquote>", msg.LabelAISummary, escHTML(strings.TrimSpace(res.Summary))))
-}
-
 func (b *Bot) parseMailCallbackRef(chatID int64, args []string) (MailRef, bool) {
 	if len(args) != 4 {
 		return MailRef{}, false
@@ -2828,13 +2774,14 @@ func (b *Bot) parseMailCallbackRef(chatID int64, args []string) (MailRef, bool) 
 	if err != nil {
 		return MailRef{}, false
 	}
-	return MailRef{
+	ref := MailRef{
 		TelegramChatID: chatID,
 		MailboxID:      mbID,
 		Folder:         b.folders.Decode(args[1]),
 		UID:            uid,
 		UIDValidity:    uv,
-	}, true
+	}
+	return ref, validMailRef(ref)
 }
 
 func fallbackStr(v, def string) string {

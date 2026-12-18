@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSandboxedEmailSrcDoc, formatFileSize } from "./tg-app-utils";
 import { TgOpsView } from "./tg-ops-view";
@@ -6,8 +12,8 @@ import * as api from "./tg-app-api";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, opts?: { defaultValue?: string }) =>
-      opts?.defaultValue ?? _key,
+    t: (key: string, opts?: Record<string, unknown>) =>
+      String(opts?.defaultValue ?? key),
   }),
 }));
 
@@ -45,7 +51,9 @@ describe("buildSandboxedEmailSrcDoc", () => {
       hostOrigin: "https://box.urmail.cn",
     });
     expect(doc).toContain("img-src data:");
-    expect(doc).not.toContain("https://box.urmail.cn/api/v1/mailbox/images/proxy");
+    expect(doc).not.toContain(
+      "https://box.urmail.cn/api/v1/mailbox/images/proxy",
+    );
   });
 });
 
@@ -73,7 +81,13 @@ describe("TgOpsView", () => {
         hold: 0,
         oldest_age_seconds: 120,
       },
-      delivery_24h: { sent: 95, deferred: 3, bounced: 2 },
+      delivery_24h: {
+        sent: 95,
+        deferred: 3,
+        bounced: 2,
+        unassigned: 0,
+        deferred_attempts: 5,
+      },
       recent_delivery_errors: [
         {
           status: "bounced",
@@ -183,7 +197,7 @@ describe("TgOpsView", () => {
     await waitFor(() => {
       expect(screen.getByText("1 条活跃告警")).toBeTruthy();
     });
-    expect(screen.getByText("成功率 95%")).toBeTruthy();
+    expect(screen.getByText("最终成功率 97.9%")).toBeTruthy();
     expect(screen.getByText("主机资源监控")).toBeTruthy();
     expect(screen.getByText("/var/mail")).toBeTruthy();
     expect(screen.getByText("成功（已上传异地）")).toBeTruthy();
@@ -198,4 +212,125 @@ describe("TgOpsView", () => {
     expect(screen.queryByText("主机资源监控")).toBeNull();
     expect(screen.getByText("24 小时投递统计")).toBeTruthy();
   });
+
+  it.each([401, 403])(
+    "clears an expanded private panel and reports access loss on %s",
+    async (status) => {
+      const lost = vi.fn();
+      vi.spyOn(api, "getTgOpsStatus")
+        .mockResolvedValueOnce({
+          domains: 1,
+          domain_list: [
+            {
+              fqdn: "private.test",
+              status: "active",
+              mode: "managed",
+              mailbox_count: 1,
+              bytes_used: 0,
+            },
+          ],
+        })
+        .mockRejectedValueOnce(Object.assign(new Error("denied"), { status }));
+      render(
+        <TgOpsView
+          hasMailboxes={false}
+          onAccessLost={lost}
+          onBindMailbox={vi.fn()}
+        />,
+      );
+      const trigger = (await screen.findByText("域名分布详情 (1)")).closest(
+        "button",
+      )!;
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByText("private.test")).toBeTruthy();
+      fireEvent.click(screen.getByText("刷新"));
+      await waitFor(() => expect(lost).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText("private.test")).toBeNull();
+      expect(screen.queryByText("域名分布详情 (1)")).toBeNull();
+      expect(screen.queryByText("当前为管理员运维会话")).toBeNull();
+    },
+  );
+
+  it("ignores late successful responses after permission denial", async () => {
+    let finish!: (result: api.TgOpsStatus) => void;
+    const pending = new Promise<api.TgOpsStatus>((resolve) => {
+      finish = resolve;
+    });
+    const get = vi
+      .spyOn(api, "getTgOpsStatus")
+      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(
+        Object.assign(new Error("denied"), { status: 403 }),
+      );
+    render(<TgOpsView hasMailboxes={false} onBindMailbox={vi.fn()} />);
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByRole("alert");
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      finish({ domains: 42 });
+    });
+    expect(screen.queryByText("42")).toBeNull();
+    expect(screen.queryByText("刷新")).toBeNull();
+  });
+
+  it("keeps a labeled snapshot on transient failure and does not invent healthy or empty observations", async () => {
+    vi.spyOn(api, "getTgOpsStatus")
+      .mockResolvedValueOnce({
+        queue: { available: false },
+        queue_depth: 0,
+        deferred_count: 80,
+        service_health: { database: "degraded" },
+        last_backup_status: "failed",
+        last_backup_error: "TEST_ONLY",
+        domains: 42,
+      })
+      .mockRejectedValueOnce(
+        Object.assign(new Error("offline"), { status: 503 }),
+      );
+    render(<TgOpsView hasMailboxes={true} onBindMailbox={vi.fn()} />);
+    await screen.findByText("告警状态未知");
+    expect(screen.getAllByText("未知").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("80")).toBeNull();
+    expect(screen.queryByText(/运行正常/)).toBeNull();
+    expect(screen.queryByText("TEST_ONLY")).toBeNull();
+    fireEvent.click(screen.getByText("刷新"));
+    await screen.findByText(/正在显示上次成功读取的内容/);
+    expect(screen.getByText("42")).toBeTruthy();
+  });
+
+  it.each([
+    [6689710, 1610612736, 0, "0.42%"],
+    [125, 100, 0, "125%"],
+    [1, 100000, 0, "<0.01%"],
+    [0, 0, 0, null],
+    [125, 100, 1, null],
+  ] as const)(
+    "uses limited storage %d / %d with unknown count %d",
+    async (used, quota, unknown, pct) => {
+      vi.spyOn(api, "getTgOpsStatus").mockResolvedValue({
+        mailboxes: 48,
+        mailbox_storage_bytes: 2314473400,
+        mailbox_limited_bytes: used,
+        mailbox_quota_bytes: quota,
+        mailbox_usage_unknown: unknown,
+        mailbox_unlimited: 45,
+        delivery_24h: {
+          sent: 90,
+          bounced: 1,
+          deferred: 4,
+          unassigned: 1,
+          deferred_attempts: 6,
+        },
+      });
+      render(<TgOpsView hasMailboxes={true} onBindMailbox={vi.fn()} />);
+      await screen.findByText("最终成功率 98.9%");
+      if (pct)
+        expect(
+          screen.getByText((s) => s.includes("(" + pct + ")")),
+        ).toBeTruthy();
+      else expect(screen.queryByText("有限额邮箱使用率")).toBeNull();
+    },
+  );
 });

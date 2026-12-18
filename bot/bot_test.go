@@ -353,7 +353,8 @@ func (b *fakeBackend) ConsumeBindToken(_ context.Context, req bot.BindConsumeReq
 	}
 	if res.Kind == "mailbox" {
 		b.mailboxesByChat[req.TelegramChatID] = append(b.mailboxesByChat[req.TelegramChatID], bot.MailboxBinding{
-			TenantID:       res.TenantID,
+			TenantID: res.TenantID,
+			ID:       res.MailboxID + 500, ContentPolicy: bot.PolicyAllowSend, DelegatedScopes: []string{"mail:read", "mail:write", "mail:send"},
 			MailboxID:      res.MailboxID,
 			MailboxAddress: res.MailboxAddress,
 			TelegramChatID: req.TelegramChatID,
@@ -557,7 +558,7 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 				Locale:             "en",
 				NotifyEnabled:      true,
 				AutoSummaryOnMatch: true,
-				DelegatedScopes:    []string{"mail:read", "mail:send"},
+				DelegatedScopes:    []string{"mail:read", "mail:write", "mail:send"},
 			},
 		},
 	}
@@ -665,8 +666,8 @@ func TestEventAuthAndCrossTenantPolicyWithCompactCallbacks(t *testing.T) {
 	if msgB.Req.ParseMode != "HTML" {
 		t.Fatalf("expected HTML parse_mode for new email notification, got %q", msgB.Req.ParseMode)
 	}
-	if len(msgB.Req.Buttons) != 2 || len(msgB.Req.Buttons[0]) != 4 || len(msgB.Req.Buttons[1]) != 1 || !strings.HasPrefix(msgB.Req.Buttons[1][0].CallbackData, "sum:") {
-		t.Fatalf("expected compact 2-row buttons (4 quick actions + sum), got %+v", msgB.Req.Buttons)
+	if len(msgB.Req.Buttons) != 2 || len(msgB.Req.Buttons[0]) != 1 || msgB.Req.Buttons[0][0].CallbackData != "grant:write" || len(msgB.Req.Buttons[1]) != 2 || !strings.HasPrefix(msgB.Req.Buttons[1][1].CallbackData, "rp:") || !strings.HasPrefix(msgB.Req.Buttons[1][0].CallbackData, "sum:") {
+		t.Fatalf("expected compact 2-row buttons (grant prompt, summary and reply without write access), got %+v", msgB.Req.Buttons)
 	}
 	for _, row := range msgB.Req.Buttons {
 		for _, btn := range row {
@@ -1298,7 +1299,7 @@ func TestHTMLEscapingHostileInputsAndHTTPClientWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	backupMsg, _ := tg.last()
-	if backupMsg.Req.ParseMode != "HTML" || strings.Contains(backupMsg.Req.Text, "<bucket>") || !strings.Contains(backupMsg.Req.Text, "&lt;timeout&gt;") {
+	if backupMsg.Req.ParseMode != "HTML" || strings.Contains(backupMsg.Req.Text, "bucket") || strings.Contains(backupMsg.Req.Text, "timeout") || backupMsg.Req.Text == "" {
 		t.Fatalf("expected escaped HTML backup alert, got %+v", backupMsg.Req)
 	}
 
@@ -1370,6 +1371,8 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 			},
 		},
 	}
+	backend.mailboxesByChat[7001] = backend.dispatchByKey["t1"].MailboxBindings
+	backend.mailboxesByChat[7001][0].ContentPolicy = bot.PolicyAllowSend
 	backend.messagesByRef[refKey(42, "INBOX", 55, 88)] = bot.MailMessage{
 		TenantID:    "t1",
 		MailboxID:   42,
@@ -1409,8 +1412,8 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 		t.Fatal(err)
 	}
 	notif, _ := tg.last()
-	if len(notif.Req.Buttons) != 2 || len(notif.Req.Buttons[0]) != 4 || len(notif.Req.Buttons[1]) != 2 {
-		t.Fatalf("expected 2-row compact buttons (4 triage + 2 secondary), got %+v", notif.Req.Buttons)
+	if len(notif.Req.Buttons) != 2 || len(notif.Req.Buttons[0]) != 4 || len(notif.Req.Buttons[1]) != 3 {
+		t.Fatalf("expected 2-row compact buttons (4 triage + 3 secondary), got %+v", notif.Req.Buttons)
 	}
 	if !strings.HasPrefix(notif.Req.Buttons[0][0].CallbackData, "ac:r:") ||
 		!strings.HasPrefix(notif.Req.Buttons[0][1].CallbackData, "ac:s:") ||
@@ -1440,7 +1443,7 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 	if edit1.ParseMode != "HTML" || !strings.Contains(edit1.Text, "&lt;Plan&gt; &amp; Notes") || !strings.Contains(edit1.Text, "<i>✓ 已标记为已读</i>") {
 		t.Fatalf("unexpected edit after ac:r: %+v", edit1)
 	}
-	if len(edit1.Buttons) != 2 || len(edit1.Buttons[0]) != 3 || !strings.HasPrefix(edit1.Buttons[0][0].CallbackData, "ac:s:") || edit1.Buttons[1][0].WebApp == nil {
+	if len(edit1.Buttons) != 2 || len(edit1.Buttons[0]) != 3 || !strings.HasPrefix(edit1.Buttons[0][0].CallbackData, "ac:s:") || edit1.Buttons[1][1].WebApp == nil || !strings.HasPrefix(edit1.Buttons[1][0].CallbackData, "sum:") {
 		t.Fatalf("expected remaining [Star, Archive, Spam] + [MiniApp] after ac:r, got %+v", edit1.Buttons)
 	}
 
@@ -1472,7 +1475,7 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 	if !strings.Contains(editStar.Text, "<i>✓ 已标记为已读 · ⭐ 已加星标</i>") {
 		t.Fatalf("expected combined read+star badge, got %q", editStar.Text)
 	}
-	if len(editStar.Buttons) != 2 || len(editStar.Buttons[0]) != 2 || editStar.Buttons[1][0].WebApp == nil {
+	if len(editStar.Buttons) != 2 || len(editStar.Buttons[0]) != 2 || editStar.Buttons[1][1].WebApp == nil || !strings.HasPrefix(editStar.Buttons[1][0].CallbackData, "sum:") {
 		t.Fatalf("expected [Archive, Spam] + [MiniApp] after read+star, got %+v", editStar.Buttons)
 	}
 
@@ -1486,15 +1489,15 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 		},
 	})
 	editArch := tg.edits[len(tg.edits)-1]
-	if !strings.Contains(editArch.Text, "<i>📥 已归档</i>") {
+	if !strings.Contains(editArch.Text, "📥 已归档</i>") {
 		t.Fatalf("expected archive badge, got %q", editArch.Text)
 	}
 	if len(editArch.Buttons) != 1 || len(editArch.Buttons[0]) != 1 || editArch.Buttons[0][0].WebApp == nil {
 		t.Fatalf("expected triage row collapsed to only MiniApp button on archive, got %+v", editArch.Buttons)
 	}
 	archURL := editArch.Buttons[0][0].WebApp.URL
-	if !strings.Contains(archURL, "folder=Archive") || strings.Contains(archURL, "uid=") {
-		t.Fatalf("expected archived MiniApp button to open Archive folder without stale uid, got %q", archURL)
+	if strings.Contains(archURL, "folder=") || strings.Contains(archURL, "uid=") {
+		t.Fatalf("expected archived MiniApp button to open mailbox without guessing destination or retaining stale uid, got %q", archURL)
 	}
 
 	// 6. Click ac:j (spam) -> shows in-place confirmation, then cf:y collapses triage row to [MiniApp]
@@ -1523,8 +1526,8 @@ func TestCompactTwoRowCardAndInPlaceActionButtons(t *testing.T) {
 		t.Fatalf("expected spam collapse to MiniApp button, got %+v", editSpam)
 	}
 	spamURL := editSpam.Buttons[0][0].WebApp.URL
-	if !strings.Contains(spamURL, "folder=Spam") || strings.Contains(spamURL, "uid=") {
-		t.Fatalf("expected spam MiniApp button to open Spam folder without stale uid, got %q", spamURL)
+	if strings.Contains(spamURL, "folder=") || strings.Contains(spamURL, "uid=") {
+		t.Fatalf("expected spam MiniApp button to open mailbox without guessing destination or retaining stale uid, got %q", spamURL)
 	}
 
 	// 7. Backwards-compatible rd: callback still works with HTML escaping
@@ -1676,7 +1679,7 @@ func TestOpsRefreshTimestampAndGroupNavigation(t *testing.T) {
 		Message: &bot.TelegramMessage{Chat: bot.TelegramChat{ID: 9001, Type: "private"}, From: &bot.TelegramUser{ID: 9001, LanguageCode: "en"}, Text: "/ops"},
 	})
 	privOps, _ := tg.last()
-	if privOps.Req.ParseMode != "HTML" || !strings.Contains(privOps.Req.Text, "<i>Updated: 12:00:00 UTC</i>") {
+	if privOps.Req.ParseMode != "HTML" || !strings.Contains(privOps.Req.Text, "<i>Updated: 2026-12-05 12:00:00 UTC</i>") {
 		t.Fatalf("expected HTML /ops with UTC timestamp, got %+v", privOps.Req)
 	}
 	if len(privOps.Req.Buttons) != 2 || privOps.Req.Buttons[1][0].CallbackData != "menu:home" {
@@ -1694,7 +1697,7 @@ func TestOpsRefreshTimestampAndGroupNavigation(t *testing.T) {
 		},
 	})
 	refEdit := tg.edits[len(tg.edits)-1]
-	if !strings.Contains(refEdit.Text, "<i>Updated: 12:00:05 UTC</i>") || refEdit.Text == privOps.Req.Text {
+	if !strings.Contains(refEdit.Text, "<i>Updated: 2026-12-05 12:00:05 UTC</i>") || refEdit.Text == privOps.Req.Text {
 		t.Fatalf("expected refreshed /ops timestamp to advance, got %q", refEdit.Text)
 	}
 
@@ -1851,7 +1854,7 @@ func TestPerChatDynamicSlashCommands(t *testing.T) {
 		t.Fatalf("unexpected mailbox chat commands: %v", gotMailbox)
 	}
 
-	// 3. Unbind via mb:unb_y -> reverts to [menu, bind, help]
+	// 3. Legacy unbind prompts cannot remove a new binding; confirm a fresh request.
 	_ = b.HandleUpdate(ctx, bot.TelegramUpdate{
 		CallbackQuery: &bot.TelegramCallbackQuery{
 			ID:      "cb-unb-mb",
@@ -1860,6 +1863,17 @@ func TestPerChatDynamicSlashCommands(t *testing.T) {
 			Data:    "mb:unb_y:42",
 		},
 	})
+	if len(backend.unbindCalls) > 0 {
+		t.Fatal("legacy confirmation removed a binding")
+	}
+	cb := bot.TelegramCallbackQuery{ID: "new-unbind", From: bot.TelegramUser{ID: 8001, LanguageCode: "en"}, Message: &bot.TelegramMessage{MessageID: 11, Chat: bot.TelegramChat{ID: 8001, Type: "private"}}, Data: "mb:unb:42"}
+	if err := b.HandleUpdate(ctx, bot.TelegramUpdate{CallbackQuery: &cb}); err != nil {
+		t.Fatal(err)
+	}
+	cb.Data = tg.edits[len(tg.edits)-1].Buttons[0][0].CallbackData
+	if err := b.HandleUpdate(ctx, bot.TelegramUpdate{CallbackQuery: &cb}); err != nil {
+		t.Fatal(err)
+	}
 	gotAfterUnbind := cmdNames(tg.chatCommands[len(tg.chatCommands)-1].Commands)
 	if !slices.Equal(gotAfterUnbind, []string{"menu", "bind", "help"}) {
 		t.Fatalf("unexpected commands after mb:unb_y: %v", gotAfterUnbind)
@@ -2172,8 +2186,8 @@ func TestTwoStepConfirmationCancelExpiryAndCrossUser(t *testing.T) {
 	}
 	ctx := context.Background()
 	backend.mailboxesByChat[9201] = []bot.MailboxBinding{{
-		TenantID: "1", MailboxID: 55, MailboxAddress: "u@example.com", TelegramChatID: 9201, IsDefault: true, Locale: "en",
-		DelegatedScopes: []string{"mail:read", "auth:challenge:respond"},
+		TenantID: "1", MailboxID: 55, MailboxAddress: "u@example.com", TelegramChatID: 9201, IsDefault: true, Locale: "en", ContentPolicy: bot.PolicyAllowSend,
+		DelegatedScopes: []string{"mail:read", "mail:write", "mail:send", "auth:challenge:respond"},
 	}}
 
 	// 1. Spam cancel restores original triage buttons.
@@ -2431,7 +2445,7 @@ func TestOperationalAlertsEvaluatorSchema(t *testing.T) {
 	if !strings.Contains(msgs[2].Req.Text, "bounce:example.com") || strings.Contains(msgs[2].Req.Text, "0.00%") {
 		t.Fatalf("unexpected bounce alert text: %q", msgs[2].Req.Text)
 	}
-	if !strings.Contains(msgs[3].Req.Text, "full (run-20261216)") || !strings.Contains(msgs[3].Req.Text, "s3 timeout") {
+	if strings.Contains(msgs[3].Req.Text, "run-20261216") || strings.Contains(msgs[3].Req.Text, "s3 timeout") || msgs[3].Req.Text == "" {
 		t.Fatalf("unexpected backup alert text: %q", msgs[3].Req.Text)
 	}
 }

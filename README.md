@@ -2,7 +2,7 @@
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
-Version 4.5.1 requires urMail `>=2.12.0 <3.0.0` (tested up to 2.13.0), Host ABI 3, and UI contract 2.
+Version 4.6.0 requires urMail `>=2.14.0 <3.0.0` (tested up to 2.14.0), Host ABI 3, and UI contract 2.
 
 ## Features
 
@@ -80,6 +80,13 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
    `/hooks/telegram/webhook`.
 
 ## Changelog
+
+### 4.6.0
+
+- Submit chat confirmations and Mini App messages through the same queue with a five-second undo window. Save drafts to the bound mailbox, check versions before replacing them, and keep local edits on conflict.
+- Check delegated scopes and folder generations for message actions. Opening a message never changes its flags through a read grant. Summaries follow the interface language and share the existing consent and spending controls.
+- Separate Mini App operators (`ops_user_ids`, positive personal IDs) from chat summaries (`ops_chat_ids`, negative group IDs). Legacy positive IDs only apply until an explicit user list is saved. Set an empty user list to revoke all individual access.
+- Report collection failures, observation dates, delivery outcomes by recipient, limited mailbox usage and certificate expiry separately.
 
 ### 4.5.1
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,7 @@ type HostPlatform interface {
 	DoHTTPRequest(ctx context.Context, req HostHTTPRequest) (HostHTTPResponse, error)
 	KVGet(ctx context.Context, key string) ([]byte, bool, error)
 	KVPut(ctx context.Context, key string, val []byte, ttlSeconds int64) error
+	KVClaim(ctx context.Context, key string, ttlSeconds int64) (bool, error)
 	KVDelete(ctx context.Context, key string) error
 	KVList(ctx context.Context, prefix string, limit int) ([]string, error)
 	Log(level, msg string, fields map[string]any)
@@ -70,6 +72,7 @@ type PluginConfigData struct {
 	WebhookURL            string             `json:"webhook_url,omitempty"`
 	APIBaseURL            string             `json:"api_base_url,omitempty"`
 	MiniAppURL            string             `json:"mini_app_url,omitempty"`
+	OpsUserIDs            []int64            `json:"ops_user_ids"`
 	OpsChatIDs            []int64            `json:"ops_chat_ids,omitempty"`
 	AdminChatIDs          []int64            `json:"admin_chat_ids,omitempty"`
 	ContentPolicy         ContentPolicy      `json:"content_policy,omitempty"`
@@ -193,7 +196,7 @@ func (c PluginConfigData) ToRuntimeConfig() RuntimeConfig {
 		WebhookSecret: webhookSecret,
 		APIBaseURL:    baseURL,
 		MiniAppURL:    miniApp,
-		OpsChatIDs:    append([]int64(nil), c.OpsChatIDs...),
+		OpsChatIDs:    c.opsRecipients(),
 	}
 }
 
@@ -613,11 +616,18 @@ func (b *HostAPIBackend) doAPI(ctx context.Context, method, path string, reqBody
 	switch resp.Status {
 	case 409:
 		var result struct {
+			Code  string `json:"code"`
 			Error struct {
 				Code string `json:"code"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(rawResp, &result) == nil && result.Error.Code == "IDEMPOTENCY_CONFLICT" {
+		if json.Unmarshal(rawResp, &result) == nil && (result.Code == "MESSAGE_CHANGED" || result.Error.Code == "MESSAGE_CHANGED") {
+			return resp.Status, errMailChanged
+		}
+		if result.Code == "DRAFT_CHANGED" || result.Error.Code == "DRAFT_CHANGED" {
+			return resp.Status, errDraftChanged
+		}
+		if result.Code == "IDEMPOTENCY_CONFLICT" || result.Error.Code == "IDEMPOTENCY_CONFLICT" {
 			return resp.Status, errChangedSubmission
 		}
 	case 429:
@@ -754,7 +764,7 @@ func (b *HostAPIBackend) GetRuntimeConfig(ctx context.Context) (RuntimeConfig, e
 	return cfg.ToRuntimeConfig(), nil
 }
 
-func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ string, mailboxID int64) (DispatchContext, error) {
+func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, eventType string, _, _ string, mailboxID int64) (DispatchContext, error) {
 	cfg, err := b.LoadCachedConfig(ctx)
 	if err != nil {
 		return DispatchContext{}, err
@@ -769,6 +779,10 @@ func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ 
 	if _, err := b.doAPI(ctx, "GET", path, nil, &res); err != nil {
 		return DispatchContext{}, err
 	}
+	var opsIDs []int64
+	if eventType == EventBackupFailed {
+		opsIDs = b.currentOpsRecipients(ctx)
+	}
 	bindings := make([]MailboxBinding, 0, len(res.Links))
 	panelBindings := make([]PanelBinding, 0, len(res.Links))
 	now := time.Now()
@@ -781,6 +795,9 @@ func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ 
 			continue
 		}
 		mb := linkToMailboxBinding(link)
+		if (mailboxID > 0 && mb.MailboxID != mailboxID) || mb.TelegramChatID <= 0 || mb.TelegramUserID != mb.TelegramChatID {
+			continue
+		}
 		bindings = append(bindings, mb)
 		panelBindings = append(panelBindings, PanelBinding{
 			MailboxID:           mb.MailboxID,
@@ -790,7 +807,7 @@ func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ 
 			TelegramUserID:      mb.TelegramUserID,
 			TelegramUsername:    mb.TelegramUsername,
 			Locale:              mb.Locale,
-			ReceiveOpsAlerts:    containsInt64(cfg.OpsChatIDs, mb.TelegramChatID),
+			ReceiveOpsAlerts:    containsInt64(opsIDs, mb.TelegramChatID),
 			ReceiveTenantAlerts: containsInt64(cfg.AdminChatIDs, mb.TelegramChatID),
 		})
 	}
@@ -807,7 +824,7 @@ func (b *HostAPIBackend) GetDispatchContext(ctx context.Context, _ string, _, _ 
 		},
 		MailboxBindings: bindings,
 		PanelBindings:   panelBindings,
-		OpsChatIDs:      append([]int64(nil), cfg.OpsChatIDs...),
+		OpsChatIDs:      opsIDs,
 		MiniAppURL:      rc.MiniAppURL,
 	}, nil
 }
@@ -856,6 +873,7 @@ func (b *HostAPIBackend) ConsumeBindToken(ctx context.Context, req BindConsumeRe
 		"external_chat_id": strconv.FormatInt(req.TelegramChatID, 10),
 		"preferences": map[string]any{
 			"telegram_username": req.TelegramUsername,
+			"locale":            NormalizeLocale(req.Locale),
 			"notify_enabled":    true,
 		},
 	}
@@ -890,6 +908,12 @@ func (b *HostAPIBackend) ListLinks(ctx context.Context, externalSubject string) 
 		if !hostAccountLinkActive(link, now) {
 			continue
 		}
+		if externalSubject != "" {
+			mb := linkToMailboxBinding(link)
+			if mb.ID <= 0 || mb.TelegramUserID <= 0 || mb.TelegramChatID != mb.TelegramUserID || strconv.FormatInt(mb.TelegramUserID, 10) != externalSubject {
+				continue
+			}
+		}
 		links = append(links, link)
 	}
 	return links, nil
@@ -907,14 +931,13 @@ func (b *HostAPIBackend) DeleteLink(ctx context.Context, linkID int64) error {
 }
 
 func (b *HostAPIBackend) GetChatStatus(ctx context.Context, chatID int64) (ChatStatus, error) {
-	cfg, _ := b.LoadCachedConfig(ctx)
 	bindings, err := b.ListMailboxes(ctx, chatID)
 	if err != nil {
 		return ChatStatus{}, err
 	}
 	return ChatStatus{
 		Mailboxes:     bindings,
-		OpsAuthorized: containsInt64(cfg.OpsChatIDs, chatID),
+		OpsAuthorized: containsInt64(b.currentOpsRecipients(ctx), chatID),
 	}, nil
 }
 
@@ -977,19 +1000,20 @@ func (b *HostAPIBackend) ToggleMailboxNotify(ctx context.Context, chatID, mailbo
 }
 
 func (b *HostAPIBackend) Unbind(ctx context.Context, req UnbindRequest) (UnbindResult, error) {
-	links, err := b.ListLinks(ctx, strconv.FormatInt(req.TelegramChatID, 10))
+	bindings, err := b.ListMailboxes(ctx, req.TelegramChatID)
 	if err != nil {
 		return UnbindResult{}, err
 	}
-	target := strings.TrimSpace(req.Target)
-	var removed int
-	for _, link := range links {
-		if target == "" || target == "all" || strings.EqualFold(link.Email, target) || strconv.FormatInt(link.MailboxID, 10) == target {
-			if err := b.DeleteLink(ctx, link.ID); err != nil {
-				return UnbindResult{}, err
-			}
-			removed++
+	ids := unbindSnapshot(bindings, strings.TrimSpace(req.Target))
+	if len(ids) == 0 || !slices.Equal(ids, req.LinkIDs) {
+		return UnbindResult{}, ErrNotBound
+	}
+	removed := 0
+	for _, id := range ids {
+		if err := b.DeleteLink(ctx, id); err != nil {
+			return UnbindResult{RemovedCount: removed}, err
 		}
+		removed++
 	}
 	return UnbindResult{RemovedCount: removed}, nil
 }
@@ -1056,6 +1080,10 @@ func (b *HostAPIBackend) requireMailboxBinding(ctx context.Context, chatID, mail
 // here so a binding whose host link lacks mail:read/mail:send/mail:write
 // cannot drive the corresponding operations (X-30b5c1486f).
 func (b *HostAPIBackend) requireMailboxBindingScope(ctx context.Context, chatID, mailboxID int64, requiredScope ...string) error {
+	return b.requireMailboxPolicy(ctx, chatID, mailboxID, PolicyNotifyOnly, requiredScope...)
+}
+
+func (b *HostAPIBackend) requireMailboxPolicy(ctx context.Context, chatID, mailboxID int64, minimum ContentPolicy, requiredScope ...string) error {
 	if chatID <= 0 || mailboxID <= 0 {
 		return ErrNotBound
 	}
@@ -1066,6 +1094,9 @@ func (b *HostAPIBackend) requireMailboxBindingScope(ctx context.Context, chatID,
 	for _, mb := range bindings {
 		if mb.MailboxID != mailboxID {
 			continue
+		}
+		if mb.ContentPolicy != "" && contentPolicyPermissiveness[mb.ContentPolicy.Effective()] < contentPolicyPermissiveness[minimum] {
+			return ErrPolicyDenied
 		}
 		for _, scope := range requiredScope {
 			if !HasDelegatedScope(mb.DelegatedScopes, scope) {
@@ -1088,45 +1119,47 @@ func (b *HostAPIBackend) ListInbox(ctx context.Context, chatID, mailboxID int64,
 	if limit <= 0 {
 		limit = 5
 	}
-	msgs, err := b.ListMessages(ctx, mbID, "INBOX", "", limit+1, offset)
+	page, err := b.ListMessagesFull(ctx, mbID, "INBOX", "", unreadOnly, false, limit, offset)
 	if err != nil {
 		return InboxPageResult{}, err
 	}
-	hasMore := len(msgs) > limit
-	if hasMore {
-		msgs = msgs[:limit]
-	}
+	msgs := page.Messages
 	items := make([]InboxMessageSummary, 0, len(msgs))
 	for _, m := range msgs {
-		if unreadOnly && m.Seen {
-			continue
-		}
 		received := m.ReceivedAt
 		items = append(items, InboxMessageSummary{
-			UID:     uint32(m.UID),
-			Subject: m.Subject,
-			From:    m.From,
-			Unread:  !m.Seen,
-			Date:    &received,
+			UID:            uint32(m.UID),
+			UIDValidity:    m.UIDValidity,
+			HasAttachments: m.HasAttachments,
+			Subject:        m.Subject,
+			From:           m.From,
+			Unread:         !m.Seen,
+			Date:           &received,
 		})
 	}
 	return InboxPageResult{
 		MailboxID:      mbID,
 		MailboxAddress: mbAddr,
 		Folder:         "INBOX",
-		Total:          offset + len(items),
-		HasMore:        hasMore,
+		Total:          page.Total,
+		HasMore:        page.HasMore,
 		Messages:       items,
 	}, nil
 }
 
 func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage, error) {
-	if err := b.requireMailboxBindingScope(ctx, ref.TelegramChatID, ref.MailboxID, ScopeMailRead); err != nil {
+	if err := b.requireMailboxPolicy(ctx, ref.TelegramChatID, ref.MailboxID, PolicyFullBody, ScopeMailRead); err != nil {
 		return MailMessage{}, err
 	}
-	detail, err := b.GetMessage(ctx, ref.MailboxID, ref.UID)
+	if !validMailRef(ref) {
+		return MailMessage{}, errMailChanged
+	}
+	detail, err := b.GetMessageWithOpts(ctx, ref.MailboxID, ref.UID, url.Values{"folder": {ref.Folder}, "uid_validity": {strconv.FormatInt(ref.UIDValidity, 10)}, "mark_seen": {"0"}})
 	if err != nil {
 		return MailMessage{}, err
+	}
+	if detail.UID != ref.UID || int64(detail.UIDValidity) != ref.UIDValidity || detail.Folder != ref.Folder {
+		return MailMessage{}, errMailChanged
 	}
 	atts := make([]AttachmentMeta, 0, len(detail.Attachments))
 	for _, a := range detail.Attachments {
@@ -1139,13 +1172,20 @@ func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage
 	if bodyText == "" {
 		bodyText = detail.Snippet
 	}
+	from := detail.From
+	if len(detail.ReplyToAddresses) > 0 {
+		from = detail.ReplyToAddresses[0].Email
+	} else if len(detail.FromAddresses) > 0 {
+		from = detail.FromAddresses[0].Email
+	}
 	return MailMessage{
+		ID:          detail.MessageID,
 		TenantID:    "1",
 		MailboxID:   ref.MailboxID,
 		Folder:      detail.Folder,
 		UID:         detail.UID,
 		UIDValidity: ref.UIDValidity,
-		From:        detail.From,
+		From:        from,
 		To:          detail.To,
 		Subject:     detail.Subject,
 		BodyText:    bodyText,
@@ -1155,41 +1195,22 @@ func (b *HostAPIBackend) ReadMail(ctx context.Context, ref MailRef) (MailMessage
 }
 
 func (b *HostAPIBackend) SummarizeMail(ctx context.Context, ref MailRef) (SummarizeResult, error) {
-	if err := b.requireMailboxBindingScope(ctx, ref.TelegramChatID, ref.MailboxID, ScopeMailRead); err != nil {
+	if err := b.requireMailboxPolicy(ctx, ref.TelegramChatID, ref.MailboxID, PolicySummary, ScopeMailRead); err != nil {
 		return SummarizeResult{}, err
 	}
-	return b.summarizeMessage(ctx, ref.MailboxID, ref.UID, ref.UIDValidity, ref.Folder, "", 0)
+	if !validMailRef(ref) {
+		return SummarizeResult{}, errMailChanged
+	}
+	return b.summarizeMessage(ctx, ref.MailboxID, ref.UID, ref.UIDValidity, ref.Folder, NormalizeLocale(ref.Language), 0, ref.ReadOnly)
 }
 
 func (b *HostAPIBackend) GrantAISummaryConsent(ctx context.Context, chatID, mailboxID int64) error {
-	if err := b.requireMailboxBindingScope(ctx, chatID, mailboxID, ScopeMailRead); err != nil {
+	if err := b.requireMailboxPolicy(ctx, chatID, mailboxID, PolicySummary, ScopeMailRead); err != nil {
 		return err
 	}
 	path := fmt.Sprintf("/api/plugin/v1/mailboxes/%d/ai/consent", mailboxID)
 	_, err := b.doAPI(ctx, "POST", path, map[string]any{}, nil)
 	return err
-}
-
-func (b *HostAPIBackend) SendMail(ctx context.Context, req SendMailRequest) (SendMailResult, error) {
-	if req.TelegramChatID <= 0 {
-		return SendMailResult{}, ErrNotBound
-	}
-	// Always resolve through the chat's bindings. A positive caller-supplied
-	// MailboxID must be present for this chat; zero keeps the existing
-	// default-mailbox flow.
-	mbID, _, err := b.resolveActiveMailboxID(ctx, req.TelegramChatID, req.MailboxID)
-	if err != nil {
-		return SendMailResult{}, err
-	}
-	if err := b.requireMailboxBindingScope(ctx, req.TelegramChatID, mbID, ScopeMailSend); err != nil {
-		return SendMailResult{}, err
-	}
-	return b.SendMessageRaw(ctx, mbID, map[string]any{
-		"to":          req.To,
-		"subject":     req.Subject,
-		"text_body":   req.Body,
-		"in_reply_to": req.InReplyToMsgID,
-	})
 }
 
 // GetPendingState reads a short-lived pending confirmation/bind entry from Host KV.
@@ -1225,7 +1246,10 @@ func (b *HostAPIBackend) MailAction(ctx context.Context, action string, ref Mail
 	if err := b.requireMailboxBindingScope(ctx, ref.TelegramChatID, ref.MailboxID, ScopeMailWrite); err != nil {
 		return err
 	}
-	return b.ApplyMessageActionsWithFolder(ctx, ref.MailboxID, ref.Folder, []int64{ref.UID}, []string{action})
+	if !validMailRef(ref) {
+		return errMailChanged
+	}
+	return b.ApplyMessageActionsWithFolder(ctx, ref.MailboxID, ref.Folder, []int64{ref.UID}, []string{action}, uint32(ref.UIDValidity))
 }
 
 // StoreApprovalToken caches the one-time approval token from auth.login_challenge.v1 in KV.
@@ -1260,8 +1284,7 @@ func (b *HostAPIBackend) GetOpsStatus(ctx context.Context, chatID int64) (OpsSta
 	// Platform ops status carries the service credentials' view of the
 	// deployment; a chat that is not on the ops allow-list must never see it,
 	// regardless of what the backend endpoint returns (F-9b4a26cff4).
-	cfg, err := b.LoadCachedConfig(ctx)
-	if err != nil || !containsInt64(cfg.OpsChatIDs, chatID) {
+	if !containsInt64(b.currentOpsRecipients(ctx), chatID) {
 		return OpsStatus{}, ErrUnauthorizedOps
 	}
 	m, err := b.GetOpsStatusMap(ctx)
@@ -1325,10 +1348,6 @@ func (b *HostAPIBackend) ListMessagesFull(ctx context.Context, mailboxID int64, 
 	return res, nil
 }
 
-func (b *HostAPIBackend) GetMessage(ctx context.Context, mailboxID, uid int64) (HostMailDetail, error) {
-	return b.GetMessageWithOpts(ctx, mailboxID, uid, nil)
-}
-
 func (b *HostAPIBackend) GetMessageWithOpts(ctx context.Context, mailboxID, uid int64, query url.Values) (HostMailDetail, error) {
 	var out HostMailDetail
 	path := fmt.Sprintf("/api/plugin/v1/mailboxes/%d/messages/%d", mailboxID, uid)
@@ -1339,37 +1358,36 @@ func (b *HostAPIBackend) GetMessageWithOpts(ctx context.Context, mailboxID, uid 
 	return out, err
 }
 
-func (b *HostAPIBackend) ApplyMessageActions(ctx context.Context, mailboxID, uid int64, actions []string) error {
-	return b.ApplyMessageActionsWithFolder(ctx, mailboxID, "", []int64{uid}, actions)
-}
-
-func (b *HostAPIBackend) ApplyMessageActionsWithFolder(ctx context.Context, mailboxID int64, folder string, uids []int64, actions []string) error {
+func (b *HostAPIBackend) ApplyMessageActionsWithFolder(ctx context.Context, mailboxID int64, folder string, uids []int64, actions []string, uidValidity uint32) error {
+	if uidValidity == 0 {
+		return errMailChanged
+	}
 	_, err := b.doAPI(ctx, "POST", fmt.Sprintf("/api/plugin/v1/mailboxes/%d/messages/actions", mailboxID), map[string]any{
-		"folder":  folder,
-		"uids":    uids,
-		"actions": actions,
+		"folder":       folder,
+		"uids":         uids,
+		"uid_validity": uidValidity,
+		"actions":      actions,
 	}, nil)
 	return err
 }
 
-func (b *HostAPIBackend) MoveMessage(ctx context.Context, mailboxID, uid int64, targetFolder string) error {
-	return b.MoveMessageWithFolder(ctx, mailboxID, uid, "", targetFolder)
-}
-
-func (b *HostAPIBackend) MoveMessageWithFolder(ctx context.Context, mailboxID, uid int64, folder, targetFolder string) error {
+func (b *HostAPIBackend) MoveMessageWithFolder(ctx context.Context, mailboxID, uid int64, folder, targetFolder string, uidValidity uint32) error {
+	if uidValidity == 0 {
+		return errMailChanged
+	}
 	_, err := b.doAPI(ctx, "POST", fmt.Sprintf("/api/plugin/v1/mailboxes/%d/messages/%d/move", mailboxID, uid), map[string]any{
 		"folder":        folder,
 		"target_folder": targetFolder,
+		"uid_validity":  uidValidity,
 	}, nil)
 	return err
 }
 
-func (b *HostAPIBackend) SummarizeMessage(ctx context.Context, mailboxID, uid int64, folder, language string, maxWords int) (SummarizeResult, error) {
-	return b.summarizeMessage(ctx, mailboxID, uid, 0, folder, language, maxWords)
-}
-
-func (b *HostAPIBackend) summarizeMessage(ctx context.Context, mailboxID, uid, uidValidity int64, folder, language string, maxWords int) (SummarizeResult, error) {
+func (b *HostAPIBackend) summarizeMessage(ctx context.Context, mailboxID, uid, uidValidity int64, folder, language string, maxWords int, readOnly bool) (SummarizeResult, error) {
 	req := map[string]any{}
+	if readOnly {
+		req["read_only"] = true
+	}
 	if uidValidity > 0 {
 		req["uid_validity"] = uidValidity
 	}
@@ -1391,8 +1409,9 @@ func (b *HostAPIBackend) summarizeMessage(ctx context.Context, mailboxID, uid, u
 	return out, err
 }
 
-func (b *HostAPIBackend) GetAttachmentData(ctx context.Context, mailboxID, uid int64, folder, partID string) (HostAttachmentData, error) {
+func (b *HostAPIBackend) GetAttachmentData(ctx context.Context, mailboxID, uid int64, folder, partID string, validity uint32) (HostAttachmentData, error) {
 	q := url.Values{}
+	q.Set("uid_validity", fmt.Sprint(validity))
 	if strings.TrimSpace(folder) != "" {
 		q.Set("folder", strings.TrimSpace(folder))
 	}
@@ -1406,8 +1425,10 @@ func (b *HostAPIBackend) GetAttachmentData(ctx context.Context, mailboxID, uid i
 }
 
 type TelegramMailboxPrefs struct {
-	NotifyNewMail     bool `json:"notify_new_mail"`
-	IncludeAISummary  bool `json:"include_ai_summary"`
+	NotifyNewMail    bool `json:"notify_new_mail"`
+	IncludeAISummary bool `json:"include_ai_summary"`
+	// Older saved settings have an explicit value, including false.
+	InheritSummary    bool `json:"inherit_binding_summary,omitempty"`
 	NotifyLoginAlerts bool `json:"notify_login_alerts"`
 	// Forwarding of workspace notifications. The core hands every workspace
 	// notification to the bound channel; these switches decide what is sent.
@@ -1460,6 +1481,9 @@ func (b *HostAPIBackend) UpdateTelegramMailboxPrefs(ctx context.Context, mailbox
 	}
 	if v, ok := patch["include_ai_summary"].(bool); ok {
 		prefs.IncludeAISummary = v
+		prefs.InheritSummary = false
+	} else if !prefs.Saved {
+		prefs.InheritSummary = true
 	}
 	if v, ok := patch["notify_login_alerts"].(bool); ok {
 		prefs.NotifyLoginAlerts = v
@@ -1526,12 +1550,6 @@ func (b *HostAPIBackend) CreateAttachmentLinks(ctx context.Context, mailboxID, u
 		"part_ids": partIDs,
 	}, &res)
 	return res.Attachments, err
-}
-
-func (b *HostAPIBackend) SendMessageRaw(ctx context.Context, mailboxID int64, payload map[string]any) (SendMailResult, error) {
-	var out SendMailResult
-	_, err := b.doAPI(ctx, "POST", fmt.Sprintf("/api/plugin/v1/mailboxes/%d/send", mailboxID), payload, &out)
-	return out, err
 }
 
 func (b *HostAPIBackend) GetOpsStatusMap(ctx context.Context) (map[string]any, error) {
@@ -1608,6 +1626,25 @@ func unixTimeFromSeconds(sec float64) time.Time {
 	return time.Unix(int64(sec), 0)
 }
 
+// Older gateways only exposed the per-link policy in preferences. A
+// channel must never elevate a restrictive link to the plugin-wide policy.
+func (link HostAccountLink) policy() ContentPolicy {
+	base := ContentPolicy(link.ContentPolicy)
+	if raw, ok := link.Preferences["content_policy"]; ok {
+		p, valid := raw.(string)
+		if !valid {
+			return PolicyNotifyOnly
+		}
+		if p != "" {
+			if base == "" {
+				return ContentPolicy(p).Effective()
+			}
+			return EffectiveBindingPolicy(ContentPolicy(p), base)
+		}
+	}
+	return base
+}
+
 func linkToMailboxBinding(link HostAccountLink) MailboxBinding {
 	// A revoked link never authorizes a binding, even if a caller passes it in
 	// without going through ListLinks/GetDispatchContext filtering.
@@ -1631,7 +1668,7 @@ func linkToMailboxBinding(link HostAccountLink) MailboxBinding {
 		TelegramUserID:  userID,
 		IsDefault:       link.IsActiveSelection,
 		NotifyEnabled:   true,
-		ContentPolicy:   ContentPolicy(link.ContentPolicy),
+		ContentPolicy:   link.policy(),
 		DelegatedScopes: append([]string(nil), link.DelegatedScopes...),
 	}
 	if mb.MailboxAddress == "" && link.Preferences != nil {
@@ -1678,6 +1715,7 @@ func cloneAnyMap(src map[string]any) map[string]any {
 	return out
 }
 
+var errDraftChanged = errors.New("draft has changed")
 var errChangedSubmission = errors.New("the submission key belongs to a different draft")
 
 // QueueMail forwards a staged attachment, submission or status lookup.

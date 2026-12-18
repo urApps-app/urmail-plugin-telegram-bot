@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TgAppPage } from "./tg-app-page";
+import { visibleSnippet } from "./tg-inbox-view";
 import * as bridge from "./public-app-bridge";
 
 const sdkMocks = vi.hoisted(() => ({
@@ -114,6 +115,7 @@ describe("TgAppPage", () => {
               is_default: true,
               notify_enabled: true,
               auto_summary_on_match: false,
+              delegated_scopes: ["mail:read", "mail:write", "mail:send"],
             },
           }),
           { status: 200 },
@@ -130,6 +132,7 @@ describe("TgAppPage", () => {
             messages: [
               {
                 uid: 99,
+                uid_validity: 1,
                 subject: "Welcome to urMail",
                 from: "support@example.com",
                 unread: true,
@@ -193,6 +196,7 @@ describe("TgAppPage", () => {
                 is_default: true,
                 notify_enabled: true,
                 auto_summary_on_match: false,
+                delegated_scopes: ["mail:read", "mail:write", "mail:send"],
               },
             ],
             ops_authorized: false,
@@ -228,6 +232,7 @@ describe("TgAppPage", () => {
             messages: [
               {
                 uid: 99,
+                uid_validity: 1,
                 subject: "Unread Notice",
                 from: "support@example.com",
                 unread: true,
@@ -353,6 +358,7 @@ describe("TgAppPage", () => {
                   is_default: true,
                   notify_enabled: true,
                   auto_summary_on_match: false,
+                  delegated_scopes: ["mail:read", "mail:write", "mail:send"],
                 },
                 {
                   id: 11,
@@ -364,6 +370,7 @@ describe("TgAppPage", () => {
                   is_default: false,
                   notify_enabled: true,
                   auto_summary_on_match: false,
+                  delegated_scopes: ["mail:read", "mail:write", "mail:send"],
                 },
               ],
               ops_authorized: true,
@@ -380,6 +387,7 @@ describe("TgAppPage", () => {
               messages: [
                 {
                   uid: 101,
+                  uid_validity: 1,
                   mailbox_id: 1,
                   mailbox_address: "a@example.com",
                   folder: "INBOX",
@@ -392,6 +400,7 @@ describe("TgAppPage", () => {
                 },
                 {
                   uid: 202,
+                  uid_validity: 1,
                   mailbox_id: 2,
                   mailbox_address: "b@example.com",
                   folder: "INBOX",
@@ -427,6 +436,7 @@ describe("TgAppPage", () => {
               messages: [
                 {
                   uid: 101,
+                  uid_validity: 1,
                   mailbox_id: 1,
                   mailbox_address: "a@example.com",
                   folder: "INBOX",
@@ -485,6 +495,7 @@ describe("TgAppPage", () => {
     expect(batchCalls[0].body).toEqual({
       folder: "INBOX",
       uids: [101],
+      uid_validity: 1,
       action: "read",
     });
   });
@@ -511,6 +522,7 @@ describe("TgAppPage", () => {
                 is_default: true,
                 notify_enabled: true,
                 auto_summary_on_match: false,
+                delegated_scopes: ["mail:read", "mail:write", "mail:send"],
               },
             ],
             ops_authorized: false,
@@ -570,6 +582,7 @@ describe("TgAppPage", () => {
             messages: [
               {
                 uid: 300,
+                uid_validity: 1,
                 subject: "Sent Proposal",
                 from: "alice@example.com",
                 to: "Client Bob <bob@client.com>",
@@ -592,6 +605,7 @@ describe("TgAppPage", () => {
           messages: [
             {
               uid: 200,
+              uid_validity: 1,
               subject: "GitHub Alert",
               from: "GitHub <noreply@github.com>",
               unread: true,
@@ -600,6 +614,7 @@ describe("TgAppPage", () => {
             },
             {
               uid: 500,
+              uid_validity: 1,
               subject: "Moved Mail",
               from: "old@example.com",
               unread: false,
@@ -690,12 +705,18 @@ describe("TgAppPage", () => {
                     is_default: true,
                     notify_enabled: true,
                     auto_summary_on_match: false,
+                    delegated_scopes: ["mail:read", "mail:write", "mail:send"],
                   },
                 ],
                 ops_authorized: false,
               }),
               { status: 200 },
             );
+          }
+          if (url.endsWith("/preferences/app")) {
+            if (init?.method === "PATCH")
+              prefPatches.push(JSON.parse(String(init.body)));
+            return Response.json({ autoMarkRead: true });
           }
           if (url === "/_plugin/telegram-bot/app/api/mailboxes/1/preferences") {
             if (init?.method === "PATCH") {
@@ -804,6 +825,7 @@ describe("TgAppPage", () => {
                 messages: [
                   {
                     uid: 401,
+                    uid_validity: 1,
                     subject: "Draft Subject",
                     from: "alice@example.com",
                     to: "friend@example.com",
@@ -816,7 +838,7 @@ describe("TgAppPage", () => {
               { status: 200 },
             );
           }
-          if (url.endsWith("/send-queue")) {
+          if (url.includes("/send-queue")) {
             const { action, key } = JSON.parse(String(init?.body));
             if (action === "list")
               return Response.json({
@@ -871,6 +893,7 @@ describe("TgAppPage", () => {
               messages: [
                 {
                   uid: 101,
+                  uid_validity: 1,
                   subject: "Newsletter",
                   from: "News <news@example.com>",
                   unread: true,
@@ -909,10 +932,12 @@ describe("TgAppPage", () => {
       fireEvent.click(screen.getByRole("button", { name: "移动" }));
       fireEvent.click(await screen.findByRole("button", { name: "Work" }));
       await waitFor(() => {
-        expect(moveCalls).toEqual([{ folder: "INBOX", target_folder: "Work" }]);
+        expect(moveCalls).toEqual([
+          { folder: "INBOX", target_folder: "Work", uid_validity: 1 },
+        ]);
       });
 
-      // 3. A server draft has no reliable Bcc, thread or scheduling state.
+      // 3. A queued draft is locked and must never open from the incomplete preview.
       expect(
         await screen.findByText("发送被策略拒绝，请检查网页版草稿箱"),
       ).toBeTruthy();
@@ -950,6 +975,14 @@ describe("TgAppPage", () => {
 
       // 4. Send triggers 5s undo banner; clicking Undo restores compose without calling /send
       fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+      const confirmNew = await screen.findByRole("button", {
+        name: "tg_app.mini_send_new",
+      });
+      expect((confirmNew as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "tg_app.mini_verified" }),
+      );
+      fireEvent.click(confirmNew);
       await waitFor(() =>
         expect(screen.getAllByRole("button", { name: "撤销" })).toHaveLength(2),
       );
@@ -971,8 +1004,8 @@ describe("TgAppPage", () => {
       });
       const autoReadToggle = screen.getByLabelText("打开邮件自动标为已读");
       fireEvent.click(autoReadToggle);
-      expect(window.localStorage.getItem("urmail_tg_app_prefs_v1")).toContain(
-        '"autoMarkRead":false',
+      await waitFor(() =>
+        expect(prefPatches).toContainEqual({ autoMarkRead: false }),
       );
     },
   );
@@ -1014,6 +1047,7 @@ describe("TgAppPage", () => {
                 mailbox_address: "alice@example.com",
                 notify_enabled: true,
                 notify_filter: [],
+                delegated_scopes: ["mail:read", "mail:send", "mail:write"],
               },
             ],
             ops_authorized: false,
@@ -1033,6 +1067,7 @@ describe("TgAppPage", () => {
             messages: [
               {
                 uid: 99,
+                uid_validity: 1,
                 subject: "SMART Alert",
                 from: "root <root@pve.w>",
                 snippet: "Offline uncorrectable sectors",
@@ -1053,6 +1088,7 @@ describe("TgAppPage", () => {
             mailbox_id: 1,
             folder: "INBOX",
             uid: 99,
+            uid_validity: 1,
             subject: "SMART Alert",
             from: [{ name: "root", email: "root@pve.w" }],
             to: [{ email: "alice@example.com" }],
@@ -1156,6 +1192,7 @@ describe("TgAppPage", () => {
                 mailbox_address: "alice@example.com",
                 notify_enabled: true,
                 notify_filter: [],
+                delegated_scopes: ["mail:read", "mail:send", "mail:write"],
               },
             ],
             ops_authorized: false,
@@ -1216,6 +1253,7 @@ describe("TgAppPage", () => {
                 mailbox_address: "alice@example.com",
                 notify_enabled: true,
                 notify_filter: [],
+                delegated_scopes: ["mail:read", "mail:send", "mail:write"],
               },
             ],
             ops_authorized: false,
@@ -1235,6 +1273,7 @@ describe("TgAppPage", () => {
             messages: [
               {
                 uid: 77,
+                uid_validity: 1,
                 subject: "Hilton Honors Promo",
                 from: "Hilton Honors <noreply@h5.hilton.com>",
                 snippet: "Earn 3000 bonus points",
@@ -1255,6 +1294,7 @@ describe("TgAppPage", () => {
             mailbox_id: 1,
             folder: "INBOX",
             uid: 77,
+            uid_validity: 1,
             subject: "Hilton Honors Promo",
             from: [{ name: "Hilton Honors", email: "noreply@h5.hilton.com" }],
             to: [{ email: "alice@example.com" }],
@@ -1312,33 +1352,51 @@ describe("TgAppPage", () => {
   });
   it("checks recovery on a send failure", async () => {
     let attempts = 0;
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = apiPath(input);
-      if (url.endsWith("/auth"))
+    const saves: unknown[] = [];
+    globalThis.fetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = apiPath(input);
+        if (url.endsWith("/auth"))
+          return Response.json({
+            token: "fake",
+            telegram_user: { id: 1 },
+            content_policy: "allow_send",
+            bindings: [
+              {
+                mailbox_id: 1,
+                mailbox_address: "alice@example.com",
+                is_default: true,
+                content_policy: "allow_send",
+                delegated_scopes: ["mail:read", "mail:send"],
+              },
+            ],
+          });
+        if (url.endsWith("/drafts")) {
+          saves.push(JSON.parse(String(init?.body)));
+          return Response.json({
+            uid: 9,
+            uid_validity: 7,
+            draft_version: "v1",
+          });
+        }
+        if (url.includes("/send-queue")) {
+          const req = JSON.parse(String(init?.body));
+          if (req.action === "list") return Response.json({ items: [] });
+          expect(req).toMatchObject({
+            draft_uid: 9,
+            draft_uid_validity: 7,
+            draft_version: "v1",
+          });
+          attempts++;
+          return Response.json({ error: "INVALID_PARAMS" }, { status: 400 });
+        }
         return Response.json({
-          token: "fake",
-          telegram_user: { id: 1 },
-          content_policy: "allow_send",
-          bindings: [
-            {
-              mailbox_id: 1,
-              mailbox_address: "alice@example.com",
-              is_default: true,
-              content_policy: "allow_send",
-              delegated_scopes: ["mail:read", "mail:send"],
-            },
-          ],
+          messages: [],
+          folders: [{ name: "INBOX" }],
+          contacts: [],
         });
-      if (url.endsWith("/send-queue")) {
-        attempts++;
-        return Response.json({ error: "INVALID_PARAMS" }, { status: 400 });
-      }
-      return Response.json({
-        messages: [],
-        folders: [{ name: "INBOX" }],
-        contacts: [],
-      });
-    }) as unknown as typeof fetch;
+      },
+    ) as unknown as typeof fetch;
     render(<TgAppPage />);
     fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
     fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
@@ -1348,15 +1406,21 @@ describe("TgAppPage", () => {
       target: { value: "review draft body" },
     });
     await screen.findByText("草稿已自动保存");
-    expect(localStorage.getItem("urmail_tg_compose_draft_v1_1")).toContain(
-      "review draft body",
-    );
+    expect(saves).toEqual([
+      expect.objectContaining({
+        body: "review draft body",
+        to: ["bob@example.com"],
+      }),
+    ]);
     fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
     await screen.findByText(/未确认入队/);
     expect(attempts).toBeGreaterThan(0);
-    expect(localStorage.getItem("urmail_tg_compose_draft_v1_1")).toContain(
-      "review draft body",
-    );
+    expect(saves).toEqual([
+      expect.objectContaining({
+        body: "review draft body",
+        to: ["bob@example.com"],
+      }),
+    ]);
     expect(
       (screen.getByPlaceholderText("输入邮件正文...") as HTMLTextAreaElement)
         .value,
@@ -1383,7 +1447,7 @@ describe("TgAppPage", () => {
               },
             ],
           });
-        if (url.endsWith("/send-queue")) {
+        if (url.includes("/send-queue")) {
           const { action, key } = JSON.parse(String(init?.body));
           if (action === "list") return Response.json({ items: [] });
           calls.push(action);
@@ -1461,12 +1525,13 @@ describe("TgAppPage", () => {
               },
             ],
           });
-        if (init?.method === "POST" && !url.endsWith("/send-queue"))
+        if (init?.method === "POST" && !url.includes("/send-queue"))
           writes.push(String(init.body));
         return Response.json({
           messages: [
             {
               uid: 1,
+              uid_validity: 1,
               subject: "Review message",
               from: "test@example.org",
               unread: true,
@@ -1490,4 +1555,319 @@ describe("TgAppPage", () => {
 
     expect(writes.length).toBe(0);
   });
+
+  interface MailCall {
+    path: string;
+    query: URLSearchParams;
+    body: Record<string, unknown>;
+    method: string;
+  }
+  function mailboxFixture(
+    scopes: string[],
+    reply: (call: MailCall) => Response | Promise<Response> | undefined,
+  ) {
+    const calls: MailCall[] = [];
+    globalThis.fetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname, searchParams } = new URL(
+          apiPath(input),
+          "https://fixture.invalid",
+        );
+        const path = pathname.replace("/_plugin/telegram-bot/app/api", "");
+        const call = {
+          path,
+          query: searchParams,
+          body: init?.body ? JSON.parse(String(init.body)) : {},
+          method: init?.method ?? "GET",
+        };
+        calls.push(call);
+        if (path === "/auth")
+          return Response.json({
+            token: "fixture",
+            telegram_user: { id: 1 },
+            content_policy: "allow_send",
+            bindings: [51, 52].map((mailbox_id) => ({
+              mailbox_id,
+              mailbox_address: "box" + mailbox_id + "@example.org",
+              delegated_scopes: scopes,
+              content_policy: "allow_send",
+            })),
+          });
+        const result = reply(call);
+        if (result) return result;
+        if (path.endsWith("/preferences/app"))
+          return Response.json({ autoMarkRead: true });
+        if (path.endsWith("/folders"))
+          return Response.json({
+            folders: [{ name: "INBOX" }, { name: "Drafts" }],
+          });
+        if (path.endsWith("/messages"))
+          return Response.json({
+            messages: [
+              {
+                uid: 19,
+                uid_validity: 7,
+                subject: "Original",
+                from: "person@example.org",
+                unread: true,
+              },
+            ],
+            total: 2,
+            has_more: true,
+          });
+        if (path.endsWith("/messages/19"))
+          return Response.json({
+            mailbox_id: 51,
+            folder: "INBOX",
+            uid: 19,
+            uid_validity: 7,
+            subject: "Original",
+            text: "Body",
+            from: [{ email: "person@example.org" }],
+            unread: true,
+          });
+        if (path.endsWith("/action")) return Response.json({ status: "ok" });
+        return Response.json({ contacts: [], items: [] });
+      },
+    ) as typeof fetch;
+    render(<TgAppPage />);
+    return calls;
+  }
+  const access = ["mail:read", "mail:send", "mail:write"];
+  it.each([false, true])(
+    "reads without side effects and checks scoped writes (%s)",
+    async (write) => {
+      const calls = mailboxFixture(
+        write ? access : access.slice(0, 2),
+        () => undefined,
+      );
+      fireEvent.click(await screen.findByText("Original"));
+      await screen.findByText("Body");
+      const read = calls.find((c) => c.path.endsWith("/messages/19"));
+      expect(read?.query.get("mark_seen")).toBe("0");
+      expect(read?.query.get("uid_validity")).toBe("7");
+      const actions = calls.filter((c) => c.path.endsWith("/action"));
+      expect(actions.map((c) => c.body)).toEqual(
+        write ? [{ folder: "INBOX", action: "read", uid_validity: 7 }] : [],
+      );
+      expect(!!screen.queryByRole("button", { name: "标为未读" })).toBe(write);
+      expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "返回" }));
+      expect(
+        screen.getByText("Original").className.includes("font-semibold"),
+      ).toBe(!write);
+    },
+  );
+  it("keeps the active search for pagination, expires changed selections and clears stale rows on switch failure", async () => {
+    let replacement = false;
+    const calls = mailboxFixture(access, (c) => {
+      if (c.path === "/mailboxes/52/messages")
+        return Response.json({ error: "OFFLINE" }, { status: 502 });
+      if (c.path.endsWith("/messages") && replacement)
+        return Response.json({
+          messages: [
+            {
+              uid: 19,
+              uid_validity: 8,
+              subject: "Replacement",
+              from: "new@example.org",
+            },
+          ],
+        });
+    });
+    await screen.findByText("Original");
+    fireEvent.change(screen.getByPlaceholderText(/搜索主题/), {
+      target: { value: "not submitted" },
+    });
+    fireEvent.click(screen.getByText(/加载更多/));
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.query.get("offset") === "1" && !c.query.has("q")),
+      ).toBe(true),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "批量选择" }));
+    fireEvent.click(screen.getByText("Original"));
+    await screen.findByText("已选 1 封");
+    replacement = true;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await screen.findByText("Replacement");
+    expect(screen.queryByText("已选 1 封")).toBeNull();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "52" } });
+    await screen.findByText("OFFLINE");
+    expect(screen.queryByText("Replacement")).toBeNull();
+    expect(screen.queryByRole("button", { name: "批量选择" })).toBeNull();
+  });
+  it("rejects legacy deep links without a generation and does not fetch their UID", async () => {
+    history.replaceState(null, "", "?mb=51&folder=INBOX&uid=19");
+    try {
+      const calls = mailboxFixture(access, () => undefined);
+      await screen.findByText("tg_app.mini_stale");
+      expect(calls.some((c) => c.path.endsWith("/19"))).toBe(false);
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+  it("keeps user edits on a draft conflict and can save a separate copy", async () => {
+    let create = 0;
+    const calls = mailboxFixture(access, (c) => {
+      if (c.path.endsWith("/drafts"))
+        return Response.json({
+          uid: ++create,
+          uid_validity: 9,
+          draft_version: "v" + create,
+        });
+      if (c.path.endsWith("/drafts/1"))
+        return Response.json({ error: "DRAFT_CHANGED" }, { status: 409 });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    const body = screen.getByPlaceholderText("输入邮件正文...");
+    fireEvent.change(body, { target: { value: "first" } });
+    await screen.findByText("草稿已自动保存", {}, { timeout: 2400 });
+    fireEvent.change(body, { target: { value: "changed here" } });
+    await screen.findByText(
+      "tg_app.mini_draft_conflict",
+      {},
+      { timeout: 2400 },
+    );
+    expect(
+      (screen.getByRole("button", { name: "发送邮件" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(calls.find((c) => c.path.endsWith("/drafts/1"))?.body).toMatchObject(
+      { uid_validity: 9, draft_version: "v1", body: "changed here" },
+    );
+    fireEvent.click(screen.getByText("tg_app.mini_save_copy"));
+    await screen.findByText("草稿已自动保存", {}, { timeout: 2400 });
+    expect(
+      calls
+        .filter((c) => c.path.endsWith("/drafts"))
+        .map((c) => [c.body.body, c.body.draft_version]),
+    ).toEqual([
+      ["first", undefined],
+      ["changed here", undefined],
+    ]);
+    expect((body as HTMLTextAreaElement).value).toBe("changed here");
+  });
+  it("retains a later editor while an earlier submit finishes", async () => {
+    let resolve!: (r: Response) => void;
+    const calls = mailboxFixture(access, (c) =>
+      c.body.action === "submit"
+        ? new Promise((r) => {
+            resolve = r;
+          })
+        : undefined,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+      target: { value: "a@example.org" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("输入邮件正文..."), {
+      target: { value: "A" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+    await waitFor(() => expect(resolve).toBeDefined());
+    fireEvent.click(screen.getByRole("navigation").querySelector("button")!);
+    fireEvent.click(screen.getByRole("button", { name: "写邮件" }));
+    fireEvent.change(
+      screen.getAllByPlaceholderText("输入邮件正文...").at(-1)!,
+      { target: { value: "B" } },
+    );
+    const key = calls.find((c) => c.body.action === "submit")?.body.key;
+    await act(async () => {
+      resolve(
+        Response.json({
+          id: 11,
+          key,
+          status: "pending",
+          send_at: new Date(Date.now() + 5000).toISOString(),
+          server_time: new Date().toISOString(),
+        }),
+      );
+    });
+    await screen.findByText("撤销");
+    expect(screen.getByDisplayValue("B")).toBeTruthy();
+    expect(screen.queryByDisplayValue("A")).toBeNull();
+  });
+
+  it("removes CSS from previews while preserving ordinary prose", () => {
+    expect(
+      visibleSnippet("<style>p {font-size:12px}</style><p>Read this</p>"),
+    ).toBe("Read this");
+    expect(visibleSnippet("margin: 0 !important; line-height: 1.6;")).toBe("");
+    expect(visibleSnippet("Meet at 18:30; Room 2")).toBe(
+      "Meet at 18:30; Room 2",
+    );
+  });
+  it("retries an ambiguous draft save with its original key before newer edits", async () => {
+    let attempts = 0;
+    const calls = mailboxFixture(access, (c) => {
+      if (c.path.endsWith("/drafts") && ++attempts === 1)
+        return Response.json({ error: "DRAFT_UNAVAILABLE" }, { status: 409 });
+      if (c.path.includes("/drafts"))
+        return Response.json({
+          uid: 25,
+          uid_validity: 7,
+          draft_version: "proof",
+        });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    const body = screen.getByPlaceholderText("输入邮件正文...");
+    fireEvent.change(body, { target: { value: "before" } });
+    await screen.findByText("tg_app.mini_draft_error", {}, { timeout: 2400 });
+    fireEvent.change(body, { target: { value: "after" } });
+    await screen.findByText("草稿已自动保存", {}, { timeout: 2400 });
+    const saves = calls.filter((c) => c.path.includes("/drafts"));
+    expect(saves.map((c) => c.body.body)).toEqual([
+      "before",
+      "before",
+      "after",
+    ]);
+    expect(saves[0].body.key).toBe(saves[1].body.key);
+    expect(saves[2].path).toMatch(/drafts\/25$/);
+    expect(saves[2].body.draft_version).toBe("proof");
+  });
+
+  it.each(["completed", "uncertain"])(
+    "polls a reserved summary read-only until %s",
+    async (status) => {
+      let attempts = 0;
+      const calls = mailboxFixture(access, (c) => {
+        if (c.path.endsWith("/summarize")) {
+          attempts++;
+          if (attempts <= 2)
+            return Response.json(
+              { status: "reserved", summary_text: "" },
+              { status: 202 },
+            );
+          return Response.json({
+            status,
+            summary_text: status === "completed" ? "Ready" : "",
+          });
+        }
+      });
+      fireEvent.click(await screen.findByText("Original"));
+      const button = await screen.findByRole("button", { name: "AI 摘要" });
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          fireEvent.click(button);
+          await vi.advanceTimersByTimeAsync(10000);
+        });
+        expect(
+          calls.filter((c) => c.path.endsWith("/summarize")).map((c) => c.body),
+        ).toEqual([
+          { language: "zh-CN", uid_validity: 7 },
+          { language: "zh-CN", uid_validity: 7, read_only: true },
+          { language: "zh-CN", uid_validity: 7, read_only: true },
+        ]);
+        expect(
+          screen.getByText(
+            status === "completed" ? "Ready" : "tg_app.mini_summary_unknown",
+          ),
+        ).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

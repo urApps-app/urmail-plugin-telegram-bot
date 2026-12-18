@@ -57,15 +57,15 @@ func newMailBindingPlatform(links []map[string]any) (*mockHostPlatform, *mailCal
 		}
 		rec.record(req.Method + " " + req.Path)
 		switch {
-		case strings.HasSuffix(req.Path, "/send"):
-			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"message_id": "sent-1"})}, nil
+		case strings.HasSuffix(req.Path, "/send-queue"):
+			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"key": "test-submission-key", "status": "pending"})}, nil
 		case strings.HasSuffix(req.Path, "/messages/actions"):
 			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{})}, nil
 		case strings.Contains(req.Path, "/summarize"):
 			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"summary": "summary text", "quota_remaining": 5})}, nil
 		case req.Method == "GET" && strings.Contains(req.Path, "/messages/"):
 			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{
-				"uid": 7, "folder": "INBOX", "from": "alice@example.com",
+				"uid": 7, "uid_validity": 1, "folder": "INBOX", "from": "alice@example.com",
 				"to": []string{"me@example.com"}, "subject": "hello", "text_body": "body",
 				"received_at": time.Now().UTC().Format(time.RFC3339),
 			})}, nil
@@ -95,10 +95,11 @@ func callMailOp(op string, ctx context.Context, backend *bot.HostAPIBackend, cha
 		return backend.MailAction(ctx, "read", ref)
 	case "SendMail":
 		res, err := backend.SendMail(ctx, bot.SendMailRequest{
+			LinkID: 101, Key: "test-submission-key",
 			TelegramChatID: chatID, MailboxID: mailboxID,
 			To: []string{"to@example.com"}, Subject: "subject", Body: "body",
 		})
-		if err == nil && res.MessageID != "sent-1" {
+		if err == nil && res.Status != "pending" {
 			return fmt.Errorf("unexpected SendMail result: %+v", res)
 		}
 		return err
@@ -176,7 +177,7 @@ func TestHostAPIBackend_MailOperationsRequireChatBinding(t *testing.T) {
 		{name: "ReadMail", pathSuffix: "messages/7"},
 		{name: "SummarizeMail", pathSuffix: "messages/7/summarize"},
 		{name: "MailAction", pathSuffix: "messages/actions"},
-		{name: "SendMail", pathSuffix: "send"},
+		{name: "SendMail", pathSuffix: "send-queue"},
 	}
 
 	for _, sc := range scenarios {
@@ -222,17 +223,18 @@ func TestHostAPIBackend_SendMailZeroMailboxUsesBoundDefault(t *testing.T) {
 	plat, rec := newMailBindingPlatform(links)
 	backend := bot.NewHostAPIBackend(plat)
 	res, err := backend.SendMail(ctx, bot.SendMailRequest{
+		LinkID: 502, Key: "test-submission-key",
 		TelegramChatID: 1001, MailboxID: 0,
 		To: []string{"to@example.com"}, Subject: "subject", Body: "body",
 	})
 	if err != nil {
 		t.Fatalf("SendMail with default mailbox failed: %v", err)
 	}
-	if res.MessageID != "sent-1" {
+	if res.Status != "pending" {
 		t.Fatalf("unexpected SendMail result: %+v", res)
 	}
 	calls := rec.snapshot()
-	if len(calls) != 1 || !strings.Contains(calls[0], "/mailboxes/42/send") {
+	if len(calls) != 1 || !strings.Contains(calls[0], "/mailboxes/42/send-queue") {
 		t.Fatalf("expected SendMail to use chat-bound default mailbox 42, got %v", calls)
 	}
 }

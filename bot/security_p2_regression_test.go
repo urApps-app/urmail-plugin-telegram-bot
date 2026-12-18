@@ -37,6 +37,9 @@ func TestGetOpsStatusRejectsNonOpsChatOnBackendSuccess(t *testing.T) {
 	ctx := context.Background()
 	plat := newMockHostPlatform()
 	plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+		if req.Path == "/api/plugin/v1/self/config" {
+			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"config": map[string]any{"bot_token": routesTestToken, "ops_chat_ids": []int64{9902}}})}, nil
+		}
 		// The backend always answers with ops data for any caller.
 		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"queue_depth": 3})}, nil
 	}
@@ -85,7 +88,7 @@ func TestGetOpsStatusFailsClosedOnConfigLoadError(t *testing.T) {
 
 func TestMiniAppSendEnforcesEffectivePolicy(t *testing.T) {
 	// Link has mail:send scope, but effective policy is full_body (no send):
-	// POST /app/api/mailboxes/42/send must return 403 POLICY_DENIED before
+	// POST /app/api/mailboxes/42/send-queue must return 403 POLICY_DENIED before
 	// touching the mail API.
 	link := mailboxLinkFixture(941, 42, 1001, true, nil)
 	link["delegated_scopes"] = []string{"mail:read", "mail:send", "mail:write"}
@@ -94,9 +97,9 @@ func TestMiniAppSendEnforcesEffectivePolicy(t *testing.T) {
 
 	resp := app.HandleHTTP(context.Background(), bot.PluginHTTPRequest{
 		Method:  "POST",
-		Path:    "/app/api/mailboxes/42/send",
+		Path:    "/app/api/mailboxes/42/send-queue",
 		Query:   token,
-		BodyB64: b64JSON(map[string]any{"to": []string{"bob@example.com"}, "subject": "hi", "text_body": "hello"}),
+		BodyB64: b64JSON(map[string]any{"action": "submit", "key": "mini-app-policy-test", "to": []string{"bob@example.com"}, "subject": "hi", "body": "hello"}),
 	})
 	raw, _ := base64.StdEncoding.DecodeString(resp.BodyB64)
 	if resp.Status != 403 || !strings.Contains(string(raw), "POLICY_DENIED") {
@@ -117,9 +120,9 @@ func TestMiniAppSendEnforcesEffectivePolicy(t *testing.T) {
 	}
 	resp2 := app2.HandleHTTP(context.Background(), bot.PluginHTTPRequest{
 		Method:  "POST",
-		Path:    "/app/api/mailboxes/42/send",
+		Path:    "/app/api/mailboxes/42/send-queue",
 		Query:   token2,
-		BodyB64: b64JSON(map[string]any{"to": []string{"bob@example.com"}, "subject": "hi", "text_body": "hello"}),
+		BodyB64: b64JSON(map[string]any{"action": "submit", "key": "mini-app-policy-test", "to": []string{"bob@example.com"}, "subject": "hi", "body": "hello"}),
 	})
 	raw2, _ := base64.StdEncoding.DecodeString(resp2.BodyB64)
 	if resp2.Status != 403 || !strings.Contains(string(raw2), "POLICY_DENIED") {
@@ -129,16 +132,16 @@ func TestMiniAppSendEnforcesEffectivePolicy(t *testing.T) {
 		t.Fatalf("tenant-capped send reached the mail API %d times", *calls2)
 	}
 
-	// When both link and tenant allow_send, POST /send succeeds.
+	// When both link and tenant allow_send, POST /send-queue succeeds.
 	link3 := mailboxLinkFixture(943, 42, 1001, true, nil)
 	link3["delegated_scopes"] = []string{"mail:read", "mail:send", "mail:write"}
 	link3["content_policy"] = "allow_send"
 	app3, _, token3, calls3 := newMiniAppMailPolicyApp(t, link3)
 	resp3 := app3.HandleHTTP(context.Background(), bot.PluginHTTPRequest{
 		Method:  "POST",
-		Path:    "/app/api/mailboxes/42/send",
+		Path:    "/app/api/mailboxes/42/send-queue",
 		Query:   token3,
-		BodyB64: b64JSON(map[string]any{"to": []string{"bob@example.com"}, "subject": "hi", "text_body": "hello"}),
+		BodyB64: b64JSON(map[string]any{"action": "submit", "key": "mini-app-policy-test", "to": []string{"bob@example.com"}, "subject": "hi", "body": "hello"}),
 	})
 	if resp3.Status != 200 {
 		raw3, _ := base64.StdEncoding.DecodeString(resp3.BodyB64)
@@ -281,7 +284,7 @@ func newMiniAppMailPolicyApp(t *testing.T, link map[string]any) (*bot.WASMPlugin
 		}
 		return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{
 			"messages": []any{}, "total": 0, "folders": []any{},
-			"sanitized_html": "<p>safe</p>", "html_body": "<p>raw-unsanitized</p>",
+			"uid": 7, "uid_validity": 11, "folder": "INBOX", "sanitized_html": "<p>safe</p>", "html_body": "<p>raw-unsanitized</p>",
 			"attachments": []any{},
 		})}, nil
 	}
@@ -332,8 +335,15 @@ func TestMiniAppMessageDetailRequiresScopeAndFullBodyPolicy(t *testing.T) {
 	link3["delegated_scopes"] = []string{"mail:read", "mail:send"}
 	link3["content_policy"] = "allow_send"
 	app3, _, token3, calls3 := newMiniAppMailPolicyApp(t, link3)
+	for _, q := range []string{"&folder=INBOX", "&folder=INBOX&uid_validity=12"} {
+		resp := app3.HandleHTTP(context.Background(), bot.PluginHTTPRequest{Method: "GET", Path: "/app/api/mailboxes/42/messages/7", Query: token3 + q})
+		if resp.Status != 409 {
+			t.Fatalf("unverified detail: %d", resp.Status)
+		}
+	}
+	*calls3 = 0
 	resp3 := app3.HandleHTTP(context.Background(), bot.PluginHTTPRequest{
-		Method: "GET", Path: "/app/api/mailboxes/42/messages/7", Query: token3 + "&folder=INBOX",
+		Method: "GET", Path: "/app/api/mailboxes/42/messages/7", Query: token3 + "&folder=INBOX&uid_validity=11",
 	})
 	if resp3.Status != 200 {
 		t.Fatalf("detail under allow_send status = %d, want 200", resp3.Status)

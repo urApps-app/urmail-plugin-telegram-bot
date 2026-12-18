@@ -76,6 +76,15 @@ func (m *mockHostPlatform) KVPut(_ context.Context, key string, val []byte, _ in
 	return nil
 }
 
+func (m *mockHostPlatform) KVClaim(_ context.Context, key string, _ int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.kv[key]; ok {
+		return false, nil
+	}
+	m.kv[key] = []byte("1")
+	return true, nil
+}
 func (m *mockHostPlatform) KVDelete(_ context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -190,6 +199,8 @@ func TestWASMPlugin_ConfigActionWebhookAndMiniApp(t *testing.T) {
 					},
 				}),
 			}, nil
+		case req.Path == "/api/plugin/v1/self/config":
+			return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"config": map[string]any{"bot_token": botToken, "ops_chat_ids": []int64{1001}}})}, nil
 		case req.Method == "GET" && req.Path == "/api/plugin/v1/ops/status":
 			return bot.HostAPICallResponse{
 				Status:  200,

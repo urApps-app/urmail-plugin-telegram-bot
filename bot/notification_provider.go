@@ -69,7 +69,11 @@ func (p *WASMPlugin) DeliverNotification(ctx context.Context, mailboxID int64, r
 			return err
 		}
 	} else {
-		if !p.forwardsWorkspaceNotification(ctx, mailboxID, delivery.Notification.TypeID) {
+		allowed, err := p.forwardsWorkspaceNotification(ctx, mailboxID, delivery.Notification.TypeID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
 			return nil
 		}
 		text := workspaceNotificationText(delivery.Notification.TypeID, binding.Locale)
@@ -163,23 +167,23 @@ func workspaceNotificationURL(siteBaseURL, link string) string {
 // handleMessageReceived. Security alerts are not forwarded here: the plugin
 // already sends them from its own login-anomaly event subscription, gated by
 // notify_login_alerts, and forwarding them again would duplicate the message.
-func (p *WASMPlugin) forwardsWorkspaceNotification(ctx context.Context, mailboxID int64, typeID string) bool {
+func (p *WASMPlugin) forwardsWorkspaceNotification(ctx context.Context, mailboxID int64, typeID string) (bool, error) {
 	prefs, err := p.backend.GetTelegramMailboxPrefs(ctx, mailboxID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	switch typeID {
 	case "calendar.invitation":
-		return prefs.NotifyCalendarInvitation
+		return prefs.NotifyCalendarInvitation, nil
 	case "task.assigned":
-		return prefs.NotifyTaskAssigned
+		return prefs.NotifyTaskAssigned, nil
 	case "task.due":
-		return prefs.NotifyTaskDue
+		return prefs.NotifyTaskDue, nil
 	case "note.comment":
-		return prefs.NotifyNoteComment
+		return prefs.NotifyNoteComment, nil
 	case "sync.notify_failed", "sync.notify_uncertain", "sync.scheduling_locked", "sync.scheduling_unverified":
-		return prefs.NotifySyncAlerts
+		return prefs.NotifySyncAlerts, nil
 	default:
-		return false
+		return false, err
 	}
 }

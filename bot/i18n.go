@@ -19,13 +19,33 @@ func isEN(locale string) bool {
 }
 
 type i18nBundle struct {
-	NewEmailTitle         string
-	LabelTo               string
-	LabelFrom             string
-	LabelSubject          string
-	LabelFolder           string
-	LabelAttachments      string
-	LabelAISummary        string
+	TemporaryFailure string
+	MissingWrite     string
+	MailChanged      string
+	RefreshFailed    string
+	SummaryPending   string
+	SummaryUncertain string
+	CheckStatus      string
+	UndoSend         string
+	SendPending      string
+	SendProcessing   string
+	SendUnknown      string
+	SendDone         string
+	SendStopped      string
+	SendUndone       string
+	SendReview       string
+	DraftOpen        string
+	SendRejected     string
+	PendingCancel    string
+	DeliveredTo      string
+
+	NewEmailTitle           string
+	LabelTo                 string
+	LabelFrom               string
+	LabelSubject            string
+	LabelFolder             string
+	LabelAttachments        string
+	LabelAISummary          string
 	AISummaryQuotaExceed    string
 	AISummaryFailed         string
 	AISummaryDisabled       string
@@ -34,157 +54,178 @@ type i18nBundle struct {
 	AISummaryConsentGranted string
 	AISummaryNotConfigured  string
 	AISummaryUnavailable    string
-	ReadDisabled          string
-	ReadFailed            string
-	SendDisabled          string
-	ScopeRebindRequired   string
-	BtnAISummary          string
-	BtnRead               string
-	BtnReply              string
-	BtnMarkRead           string
-	BtnArchive            string
-	BtnStar               string
-	BtnSpam               string
-	BtnApprove            string
-	BtnDeny               string
-	LoginAnomalyTitle     string
-	LoginChallengeTitle   string
-	LabelAccount          string
-	LabelIP               string
-	LabelLocation         string
-	LabelDevice           string
-	LabelAttempts         string
-	LabelReason           string
-	UnknownValue          string
-	TenantDNSAlert        string
-	TenantQuotaAlert      string
-	TenantBounceAlert     string
-	PlatformBackupAlert   string
-	LabelDomain           string
-	LabelRecord           string
-	LabelError            string
-	LabelResource         string
-	LabelUsage            string
-	LabelRate             string
-	LabelTarget           string
-	HelpText              string
-	HelpUnbound           string
-	HelpMailbox           string
-	HelpPanelOnly         string
-	HelpOpsLine           string
-	HelpGroupOps          string
-	BindUsage             string
-	BindFailed            string
-	BindPanelSuccess      string
-	BindMailboxSuccess    string
-	UnbindSuccess         string
-	UnbindNone            string
-	UnbindFailed          string
-	MailboxesEmpty        string
-	MailboxesHeader       string
-	MailboxDefaultTag     string
-	MailboxNotifyOff      string
-	UseUsage              string
-	UseSuccess            string
-	UseFailed             string
-	CancelSuccess         string
-	CancelNone            string
-	OpsUnauthorized       string
-	OpsStatusHeader       string
-	OpsQueueDepth         string
-	OpsLastBackup         string
-	OpsServices           string
-	OpsFailed             string
-	ComposeUsage          string
-	SendFailed            string
-	SendSuccess           string
-	ReplyPrompt           string
-	ReplySent             string
-	ReplyFailed           string
-	UnknownCommand        string
-	BindRequired          string
-	InvalidAction         string
-	ActionMarkedRead      string
-	ActionArchived        string
-	ActionSpam            string
-	ActionStarred         string
-	ActionFailed          string
-	AuthApproved          string
-	AuthDenied            string
-	AuthFailed            string
-	FetchingSummary       string
-	FetchingMessage       string
-	PrivateChatOnly       string
-	BindPreviewTitle      string
-	BindPreviewMailbox    string
-	BindPreviewPanel      string
-	BindPreviewCapsMail   string
-	BindPreviewCapsPanel  string
-	BindPreviewExpires    string
-	BtnConfirmBind        string
-	BtnCancelBind         string
-	BindCancelled         string
-	BindExpiredOrInvalid  string
-	WelcomeUnbound        string
-	WelcomeBound          string
-	WelcomePanelBound     string
-	BtnOpenMiniApp        string
-	BtnOpenMsgMiniApp     string
-	BtnInbox              string
-	BtnMailboxes          string
-	BtnOps                string
-	BtnRefresh            string
-	BtnPrevPage           string
-	BtnNextPage           string
-	BtnSetDefault         string
-	BtnToggleNotifyOn     string
-	BtnToggleNotifyOff    string
-	BtnUnbind             string
-	BtnConfirmUnbind      string
-	InboxHeader           string
-	InboxEmpty            string
-	InboxUnreadTag        string
-	InboxUnreadEmpty      string
-	NoSubject             string
-	BtnBackMainMenu       string
-	BtnMainMenu           string
-	BtnUnreadOnly         string
-	BtnAllMessages        string
-	OpsUpdatedAt          string
-	GuideUnbound          string
-	GuideBound            string
-	BodyTruncatedHint     string
-	MenuUpdated           string
-	MiniAppLaunchText     string
-	BtnComposeMiniApp     string
-	MiniAppUnavailable    string
-	ConfirmExpired        string
-	ConfirmCancelled      string
-	UnbindPickerTitle     string
-	BtnUnbindAll          string
-	BtnUnbindPanel        string
-	UnbindConfirmSingle   string
-	UnbindConfirmAll      string
-	UnbindConfirmPanel    string
-	UnbindCancelled       string
-	SpamConfirmHint       string
-	BtnConfirmSpam        string
-	MFAApproveConfirmHint string
-	BtnConfirmApprove     string
-	SendConfirmTitle      string
-	SendConfirmBody       string
-	BtnConfirmSend        string
-	SendCancelled         string
+	ReadDisabled            string
+	ReadFailed              string
+	SendDisabled            string
+	ScopeRebindRequired     string
+	BtnAISummary            string
+	BtnRead                 string
+	BtnReply                string
+	BtnMarkRead             string
+	BtnArchive              string
+	BtnStar                 string
+	BtnSpam                 string
+	BtnApprove              string
+	BtnDeny                 string
+	LoginAnomalyTitle       string
+	LoginChallengeTitle     string
+	LabelAccount            string
+	LabelIP                 string
+	LabelLocation           string
+	LabelDevice             string
+	LabelAttempts           string
+	LabelReason             string
+	UnknownValue            string
+	TenantDNSAlert          string
+	TenantQuotaAlert        string
+	TenantBounceAlert       string
+	PlatformBackupAlert     string
+	LabelDomain             string
+	LabelRecord             string
+	LabelError              string
+	LabelResource           string
+	LabelUsage              string
+	LabelRate               string
+	LabelTarget             string
+	HelpText                string
+	HelpUnbound             string
+	HelpMailbox             string
+	HelpPanelOnly           string
+	HelpOpsLine             string
+	HelpGroupOps            string
+	BindUsage               string
+	BindFailed              string
+	BindPanelSuccess        string
+	BindMailboxSuccess      string
+	UnbindSuccess           string
+	UnbindNone              string
+	UnbindFailed            string
+	MailboxesEmpty          string
+	MailboxesHeader         string
+	MailboxDefaultTag       string
+	MailboxNotifyOff        string
+	MailboxChannelOff       string
+	UseUsage                string
+	UseSuccess              string
+	UseFailed               string
+	CancelSuccess           string
+	CancelNone              string
+	OpsUnauthorized         string
+	OpsStatusHeader         string
+	OpsQueueDepth           string
+	OpsLastBackup           string
+	OpsServices             string
+	OpsFailed               string
+	ComposeUsage            string
+	SendFailed              string
+	SendSuccess             string
+	ReplyPrompt             string
+	ReplySent               string
+	ReplyFailed             string
+	UnknownCommand          string
+	BindRequired            string
+	InvalidAction           string
+	ActionMarkedRead        string
+	ActionArchived          string
+	ActionSpam              string
+	ActionStarred           string
+	ActionFailed            string
+	AuthApproved            string
+	AuthDenied              string
+	AuthFailed              string
+	FetchingSummary         string
+	FetchingMessage         string
+	PrivateChatOnly         string
+	BindPreviewTitle        string
+	BindPreviewMailbox      string
+	BindPreviewPanel        string
+	BindPreviewCapsMail     string
+	BindPreviewCapsPanel    string
+	BindPreviewExpires      string
+	BtnConfirmBind          string
+	BtnCancelBind           string
+	BindCancelled           string
+	BindExpiredOrInvalid    string
+	WelcomeUnbound          string
+	WelcomeBound            string
+	WelcomePanelBound       string
+	BtnOpenMiniApp          string
+	BtnOpenMsgMiniApp       string
+	BtnInbox                string
+	BtnMailboxes            string
+	BtnOps                  string
+	BtnRefresh              string
+	BtnPrevPage             string
+	BtnNextPage             string
+	BtnSetDefault           string
+	BtnToggleNotifyOn       string
+	BtnToggleNotifyOff      string
+	BtnUnbind               string
+	BtnConfirmUnbind        string
+	InboxHeader             string
+	InboxEmpty              string
+	InboxUnreadTag          string
+	InboxUnreadEmpty        string
+	NoSubject               string
+	BtnBackMainMenu         string
+	BtnMainMenu             string
+	BtnUnreadOnly           string
+	BtnAllMessages          string
+	OpsUpdatedAt            string
+	GuideUnbound            string
+	GuideBound              string
+	BodyTruncatedHint       string
+	MenuUpdated             string
+	MiniAppLaunchText       string
+	BtnComposeMiniApp       string
+	MiniAppUnavailable      string
+	ConfirmExpired          string
+	ConfirmCancelled        string
+	UnbindPickerTitle       string
+	BtnUnbindAll            string
+	BtnUnbindPanel          string
+	UnbindConfirmSingle     string
+	UnbindConfirmAll        string
+	UnbindConfirmPanel      string
+	UnbindCancelled         string
+	SpamConfirmHint         string
+	BtnConfirmSpam          string
+	MFAApproveConfirmHint   string
+	BtnConfirmApprove       string
+	SendConfirmTitle        string
+	SendConfirmBody         string
+	BtnConfirmSend          string
+	SendCancelled           string
 }
 
 var bundleZH = i18nBundle{
-	NewEmailTitle:        "📩 新邮件通知",
-	LabelTo:              "收件人",
-	LabelFrom:            "发件人",
-	LabelSubject:         "主题",
-	LabelFolder:          "文件夹",
-	LabelAttachments:     "📎 %d 个附件",
-	LabelAISummary:       "🤖 AI 摘要",
+	TemporaryFailure: "当前服务不可用，请稍后重试。",
+	MissingWrite:     "需要修改权限？",
+	MailChanged:      "邮件已移动、目录已变化或卡片已失效。请重新打开邮箱。",
+	RefreshFailed:    "邮箱操作已完成，卡片未能更新。请打开邮箱核对。",
+	SummaryPending:   "正在生成摘要。稍后可查询原任务。",
+	SummaryUncertain: "摘要结果暂未确认。请查询原任务，避免重复生成。",
+	CheckStatus:      "查询状态",
+	UndoSend:         "撤销发送",
+	SendPending:      "已排队。提交后 5 秒内可撤销，最终状态请点击查询。",
+	SendProcessing:   "撤销窗口已关闭，正在投递。",
+	SendUnknown:      "尚未确认发送结果。请查询原任务或检查邮箱排期，不要重复发送。",
+	SendDone:         "邮件已发送。",
+	SendStopped:      "未能发送。请在邮箱中检查草稿和发送排期。",
+	SendUndone:       "已撤销发送，内容保留在草稿箱。",
+	SendReview:       "已暂停发送，请打开邮箱核对状态和草稿。",
+	DraftOpen:        "查看草稿",
+	SendRejected:     "提交未通过。请在邮箱中检查草稿与投递限制。",
+	PendingCancel:    "如要取消待确认邮件，请在对应的确认卡上点击取消。",
+	DeliveredTo:      "投递到",
+
+	NewEmailTitle:           "📩 新邮件通知",
+	LabelTo:                 "收件人",
+	LabelFrom:               "发件人",
+	LabelSubject:            "主题",
+	LabelFolder:             "文件夹",
+	LabelAttachments:        "📎 %d 个附件",
+	LabelAISummary:          "🤖 AI 摘要",
 	AISummaryQuotaExceed:    "🤖 AI 摘要：不可用（AI 配额已耗尽）",
 	AISummaryFailed:         "AI 摘要生成失败：%s",
 	AISummaryDisabled:       "当前安全策略为 notify_only，不允许在 Telegram 中生成 AI 摘要。",
@@ -193,39 +234,39 @@ var bundleZH = i18nBundle{
 	AISummaryConsentGranted: "已授权 AI 应用，正在重新生成摘要…",
 	AISummaryNotConfigured:  "管理员尚未配置 AI 摘要应用，请在管理控制台完成配置。",
 	AISummaryUnavailable:    "AI 摘要服务暂时不可用，请稍后重试。",
-	ReadDisabled:         "当前安全策略不允许在 Telegram 中查看邮件正文（需要 full_body 或 allow_send），可通过 Mini App 安全查看。",
-	ReadFailed:           "读取邮件失败：%s",
-	SendDisabled:         "当前安全策略不允许在 Telegram 对话中发送邮件（需要 allow_send），可通过 Mini App 发送。",
-	ScopeRebindRequired:  "当前邮箱绑定缺少邮件修改权限（旧版绑定）。请在网页端「工作台设置 → 已连接应用 → Telegram Bot」重新绑定邮箱以授予完整权限。",
-	BtnAISummary:         "🤖 摘要",
-	BtnRead:              "📖 查看正文",
-	BtnReply:             "↩️ 回复",
-	BtnMarkRead:          "✓ 已读",
-	BtnArchive:           "📥 归档",
-	BtnStar:              "⭐ 星标",
-	BtnSpam:              "🚫 垃圾",
-	BtnApprove:           "✅ 批准登录",
-	BtnDeny:              "❌ 拒绝登录",
-	LoginAnomalyTitle:    "⚠️ 安全告警：异常登录尝试",
-	LoginChallengeTitle:  "🔐 登录二次确认请求",
-	LabelAccount:         "账号",
-	LabelIP:              "IP",
-	LabelLocation:        "位置",
-	LabelDevice:          "设备",
-	LabelAttempts:        "尝试次数",
-	LabelReason:          "原因",
-	UnknownValue:         "未知",
-	TenantDNSAlert:       "🚨 管理员告警：DNS 记录异常",
-	TenantQuotaAlert:     "⚠️ 管理员告警：配额预警",
-	TenantBounceAlert:    "📉 管理员告警：退信率过高",
-	PlatformBackupAlert:  "🚨 平台运维告警：备份失败",
-	LabelDomain:          "域名",
-	LabelRecord:          "记录类型",
-	LabelError:           "错误",
-	LabelResource:        "资源",
-	LabelUsage:           "使用率",
-	LabelRate:            "退信率",
-	LabelTarget:          "目标",
+	ReadDisabled:            "当前安全策略不允许在 Telegram 中查看邮件正文（需要 full_body 或 allow_send），可通过 Mini App 安全查看。",
+	ReadFailed:              "读取邮件失败：%s",
+	SendDisabled:            "当前安全策略不允许在 Telegram 对话中发送邮件（需要 allow_send），可通过 Mini App 发送。",
+	ScopeRebindRequired:     "本次操作需要额外授权。请在工作台设置的已连接应用中检查 Telegram Bot 的权限，按需授权。现有读取和发送权限不变。",
+	BtnAISummary:            "🤖 摘要",
+	BtnRead:                 "📖 查看正文",
+	BtnReply:                "↩️ 回复",
+	BtnMarkRead:             "✓ 已读",
+	BtnArchive:              "📥 归档",
+	BtnStar:                 "⭐ 星标",
+	BtnSpam:                 "🚫 垃圾",
+	BtnApprove:              "✅ 批准登录",
+	BtnDeny:                 "❌ 拒绝登录",
+	LoginAnomalyTitle:       "⚠️ 安全告警：异常登录尝试",
+	LoginChallengeTitle:     "🔐 登录二次确认请求",
+	LabelAccount:            "账号",
+	LabelIP:                 "IP",
+	LabelLocation:           "位置",
+	LabelDevice:             "设备",
+	LabelAttempts:           "尝试次数",
+	LabelReason:             "原因",
+	UnknownValue:            "未知",
+	TenantDNSAlert:          "🚨 管理员告警：DNS 记录异常",
+	TenantQuotaAlert:        "⚠️ 管理员告警：配额预警",
+	TenantBounceAlert:       "📉 管理员告警：退信率过高",
+	PlatformBackupAlert:     "🚨 平台运维告警：备份失败",
+	LabelDomain:             "域名",
+	LabelRecord:             "记录类型",
+	LabelError:              "错误",
+	LabelResource:           "资源",
+	LabelUsage:              "使用率",
+	LabelRate:               "退信率",
+	LabelTarget:             "目标",
 	HelpText: "urMail Telegram 机器人\n" +
 		"/app - 打开邮箱 Mini App\n" +
 		"/menu - 打开主菜单与工作台\n" +
@@ -273,6 +314,7 @@ var bundleZH = i18nBundle{
 	MailboxesHeader:       "📬 <b>已绑定的邮箱列表</b>",
 	MailboxDefaultTag:     " <b>[默认]</b>",
 	MailboxNotifyOff:      " <i>（已静音）</i>",
+	MailboxChannelOff:     " <i>（工作台已关闭新邮件通知）</i>",
 	UseUsage:              "用法：/use <邮箱地址>",
 	UseSuccess:            "✅ 已将默认邮箱切换为 %s。",
 	UseFailed:             "切换邮箱失败：%s",
@@ -367,13 +409,33 @@ var bundleZH = i18nBundle{
 }
 
 var bundleEN = i18nBundle{
-	NewEmailTitle:        "📩 New Email",
-	LabelTo:              "To",
-	LabelFrom:            "From",
-	LabelSubject:         "Subject",
-	LabelFolder:          "Folder",
-	LabelAttachments:     "📎 %d attachments",
-	LabelAISummary:       "🤖 AI Summary",
+	TemporaryFailure: "Service unavailable. Please try again later.",
+	MissingWrite:     "Need write access?",
+	MailChanged:      "The message moved or this card is stale. Reopen the mailbox.",
+	RefreshFailed:    "Mailbox updated. The card could not refresh. Check your mailbox.",
+	SummaryPending:   "Summary in progress. Check the same request later.",
+	SummaryUncertain: "Summary outcome unknown. Check the original request before retrying.",
+	CheckStatus:      "Check status",
+	UndoSend:         "Undo send",
+	SendPending:      "Queued. Undo is available for 5 seconds from submission. Check status for the final result.",
+	SendProcessing:   "The undo window has closed. Sending is in progress.",
+	SendUnknown:      "Send outcome unknown. Check the original status or mail schedule. Do not resend.",
+	SendDone:         "Message sent.",
+	SendStopped:      "Not sent. Check drafts and scheduled mail in your mailbox.",
+	SendUndone:       "Send cancelled. The message remains in Drafts.",
+	SendReview:       "Delivery paused. Review the status and draft in your mailbox.",
+	DraftOpen:        "View draft",
+	SendRejected:     "Submission rejected. Review drafts and delivery restrictions in your mailbox.",
+	PendingCancel:    "To discard an unconfirmed message, select Cancel on its confirmation card.",
+	DeliveredTo:      "Delivered to",
+
+	NewEmailTitle:           "📩 New Email",
+	LabelTo:                 "To",
+	LabelFrom:               "From",
+	LabelSubject:            "Subject",
+	LabelFolder:             "Folder",
+	LabelAttachments:        "📎 %d attachments",
+	LabelAISummary:          "🤖 AI Summary",
 	AISummaryQuotaExceed:    "🤖 AI Summary: unavailable (quota exceeded)",
 	AISummaryFailed:         "AI summary failed: %s",
 	AISummaryDisabled:       "Blocked by security policy: AI summaries are disabled under notify_only.",
@@ -382,39 +444,39 @@ var bundleEN = i18nBundle{
 	AISummaryConsentGranted: "AI authorization granted. Generating summary…",
 	AISummaryNotConfigured:  "No AI summary app is configured yet. Please configure one in the admin console.",
 	AISummaryUnavailable:    "AI summary service is temporarily unavailable. Please try again later.",
-	ReadDisabled:         "Blocked by security policy: reading body in chat requires full_body or allow_send. Open in Mini App instead.",
-	ReadFailed:           "Failed to read message: %s",
-	SendDisabled:         "Blocked by security policy: sending in chat requires allow_send. Open in Mini App instead.",
-	ScopeRebindRequired:  "This mailbox binding lacks mail modification permission (older binding). Please re-bind your mailbox in urMail Settings → Connected Apps → Telegram Bot.",
-	BtnAISummary:         "🤖 Summary",
-	BtnRead:              "📖 Read",
-	BtnReply:             "↩️ Reply",
-	BtnMarkRead:          "✓ Read",
-	BtnArchive:           "📥 Archive",
-	BtnStar:              "⭐ Star",
-	BtnSpam:              "🚫 Spam",
-	BtnApprove:           "✅ Approve",
-	BtnDeny:              "❌ Deny",
-	LoginAnomalyTitle:    "⚠️ Security Alert: Anomalous Login Activity",
-	LoginChallengeTitle:  "🔐 Login Confirmation Required",
-	LabelAccount:         "Account",
-	LabelIP:              "IP",
-	LabelLocation:        "Location",
-	LabelDevice:          "Device",
-	LabelAttempts:        "Attempts",
-	LabelReason:          "Reason",
-	UnknownValue:         "unknown",
-	TenantDNSAlert:       "🚨 Admin Alert: DNS Error",
-	TenantQuotaAlert:     "⚠️ Admin Alert: Quota Warning",
-	TenantBounceAlert:    "📉 Admin Alert: High Bounce Rate",
-	PlatformBackupAlert:  "🚨 Platform Ops Alert: Backup Failed",
-	LabelDomain:          "Domain",
-	LabelRecord:          "Record",
-	LabelError:           "Error",
-	LabelResource:        "Resource",
-	LabelUsage:           "Usage",
-	LabelRate:            "Rate",
-	LabelTarget:          "Target",
+	ReadDisabled:            "Blocked by security policy: reading body in chat requires full_body or allow_send. Open in Mini App instead.",
+	ReadFailed:              "Failed to read message: %s",
+	SendDisabled:            "Blocked by security policy: sending in chat requires allow_send. Open in Mini App instead.",
+	ScopeRebindRequired:     "This action requires additional access. Review Telegram Bot under Connected Apps in workspace settings and grant only what you need. Existing read and send access is unchanged.",
+	BtnAISummary:            "🤖 Summary",
+	BtnRead:                 "📖 Read",
+	BtnReply:                "↩️ Reply",
+	BtnMarkRead:             "✓ Read",
+	BtnArchive:              "📥 Archive",
+	BtnStar:                 "⭐ Star",
+	BtnSpam:                 "🚫 Spam",
+	BtnApprove:              "✅ Approve",
+	BtnDeny:                 "❌ Deny",
+	LoginAnomalyTitle:       "⚠️ Security Alert: Anomalous Login Activity",
+	LoginChallengeTitle:     "🔐 Login Confirmation Required",
+	LabelAccount:            "Account",
+	LabelIP:                 "IP",
+	LabelLocation:           "Location",
+	LabelDevice:             "Device",
+	LabelAttempts:           "Attempts",
+	LabelReason:             "Reason",
+	UnknownValue:            "unknown",
+	TenantDNSAlert:          "🚨 Admin Alert: DNS Error",
+	TenantQuotaAlert:        "⚠️ Admin Alert: Quota Warning",
+	TenantBounceAlert:       "📉 Admin Alert: High Bounce Rate",
+	PlatformBackupAlert:     "🚨 Platform Ops Alert: Backup Failed",
+	LabelDomain:             "Domain",
+	LabelRecord:             "Record",
+	LabelError:              "Error",
+	LabelResource:           "Resource",
+	LabelUsage:              "Usage",
+	LabelRate:               "Rate",
+	LabelTarget:             "Target",
 	HelpText: "urMail Telegram Bot\n" +
 		"/app - Open Mail Mini App\n" +
 		"/menu - Open main menu\n" +
@@ -462,6 +524,7 @@ var bundleEN = i18nBundle{
 	MailboxesHeader:       "📬 <b>Bound Mailboxes</b>",
 	MailboxDefaultTag:     " <b>[default]</b>",
 	MailboxNotifyOff:      " <i>(muted)</i>",
+	MailboxChannelOff:     " <i>(mail notifications disabled in Workspace)</i>",
 	UseUsage:              "Usage: /use <email>",
 	UseSuccess:            "✅ Default mailbox switched to %s.",
 	UseFailed:             "Failed to switch mailbox: %s",

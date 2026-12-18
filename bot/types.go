@@ -144,11 +144,11 @@ const (
 )
 
 var (
-	ErrNotBound          = errors.New("telegram-bot: mailbox not bound")
-	ErrPolicyDenied      = errors.New("telegram-bot: blocked by tenant content policy")
-	ErrScopeNotDelegated = errors.New("telegram-bot: required scope not delegated")
-	ErrUnauthorizedOps   = errors.New("telegram-bot: unauthorized ops query")
-	ErrInvalidConfig     = errors.New("telegram-bot: invalid configuration")
+	ErrNotBound             = errors.New("telegram-bot: mailbox not bound")
+	ErrPolicyDenied         = errors.New("telegram-bot: blocked by tenant content policy")
+	ErrScopeNotDelegated    = errors.New("telegram-bot: required scope not delegated")
+	ErrUnauthorizedOps      = errors.New("telegram-bot: unauthorized ops query")
+	ErrInvalidConfig        = errors.New("telegram-bot: invalid configuration")
 	ErrQuotaExceeded        = errors.New("telegram-bot: ai quota exceeded")
 	ErrAIConsentRequired    = errors.New("telegram-bot: ai cloud consent required")
 	ErrAIDelegationRequired = errors.New("telegram-bot: ai mail delegation required")
@@ -325,6 +325,7 @@ type InboxPageResult struct {
 
 // BindConsumeRequest consumes a one-time Deep Link or manual bind token.
 type BindConsumeRequest struct {
+	Locale           string `json:"locale,omitempty"`
 	Token            string `json:"token"`
 	TelegramChatID   int64  `json:"telegram_chat_id"`
 	TelegramUserID   int64  `json:"telegram_user_id"`
@@ -343,8 +344,9 @@ type BindConsumeResult struct {
 
 // UnbindRequest removes mailbox or panel bindings for a chat.
 type UnbindRequest struct {
-	TelegramChatID int64  `json:"telegram_chat_id"`
-	Target         string `json:"target,omitempty"` // "", "all", "panel", or mailbox email
+	LinkIDs        []int64 `json:"link_ids,omitempty"`
+	TelegramChatID int64   `json:"telegram_chat_id"`
+	Target         string  `json:"target,omitempty"` // "", "all", "panel", or mailbox email
 }
 
 // UnbindResult reports what was unbound.
@@ -362,6 +364,8 @@ type UseMailboxRequest struct {
 
 // ChatSession represents an active conversational reply/compose session.
 type ChatSession struct {
+	ReplyMessageID   string     `json:"reply_message_id,omitempty"`
+	LinkID           int64      `json:"link_id,omitempty"`
 	TelegramChatID   int64      `json:"telegram_chat_id"`
 	Mode             string     `json:"mode"` // "reply" or "compose"
 	TenantID         FlexString `json:"tenant_id"`
@@ -397,6 +401,8 @@ type MailMessage struct {
 
 // MailRef identifies a mailbox message by mailbox ID, folder, UID, and UIDValidity.
 type MailRef struct {
+	Language       string `json:"language,omitempty"`
+	ReadOnly       bool   `json:"read_only,omitempty"`
 	TelegramChatID int64  `json:"telegram_chat_id"`
 	MailboxID      int64  `json:"mailbox_id"`
 	Folder         string `json:"folder"`
@@ -415,6 +421,9 @@ type SummarizeResult struct {
 
 // SendMailRequest represents a reply or new email sent from Telegram.
 type SendMailRequest struct {
+	Action           string   `json:"action,omitempty"`
+	Key              string   `json:"key"`
+	LinkID           int64    `json:"link_id"`
 	TelegramChatID   int64    `json:"telegram_chat_id"`
 	MailboxID        int64    `json:"mailbox_id,omitempty"`
 	To               []string `json:"to,omitempty"`
@@ -428,7 +437,14 @@ type SendMailRequest struct {
 
 // SendMailResult returns the queued/sent message identifier.
 type SendMailResult struct {
-	MessageID string `json:"message_id"`
+	Key           string `json:"key"`
+	Status        string `json:"status"`
+	SendAt        string `json:"send_at"`
+	ServerTime    string `json:"server_time"`
+	DraftFolder   string `json:"draft_folder"`
+	DraftUID      uint32 `json:"draft_uid"`
+	DraftValidity uint32 `json:"draft_uidvalidity"`
+	MessageID     string `json:"message_id"`
 }
 
 // LoginChallengeResponse carries a user's 2FA/login confirmation decision.
@@ -440,6 +456,23 @@ type LoginChallengeResponse struct {
 
 // OpsStatus summarizes platform operational health.
 type OpsStatus struct {
+	Queue *struct {
+		Available bool `json:"available"`
+		Truncated bool `json:"truncated"`
+	} `json:"queue"`
+	Alerts *struct {
+		FiringCount int `json:"firing_count"`
+		Items       []struct {
+			State      string    `json:"state"`
+			LastSeenAt time.Time `json:"last_seen_at"`
+		} `json:"items"`
+	} `json:"alerts"`
+	Sources       map[string]bool `json:"sources"`
+	OutboxPending int             `json:"outbox_pending"`
+	OutboxFailed  int             `json:"outbox_failed"`
+	OutboxRecent  *int            `json:"outbox_failed_created_24h"`
+	ObservedAt    time.Time       `json:"observed_at"`
+
 	QueueDepth       int               `json:"queue_depth"`
 	DeferredCount    int               `json:"deferred_count"`
 	LastBackupStatus string            `json:"last_backup_status"`
@@ -645,10 +678,14 @@ type TelegramUpdate struct {
 
 // TelegramMessage represents an incoming Telegram chat message.
 type TelegramMessage struct {
-	MessageID int64         `json:"message_id"`
-	From      *TelegramUser `json:"from,omitempty"`
-	Chat      TelegramChat  `json:"chat"`
-	Text      string        `json:"text"`
+	ReplyMarkup *struct {
+		Buttons [][]InlineButton `json:"inline_keyboard"`
+	} `json:"reply_markup,omitempty"`
+	Entities  []TelegramEntity `json:"entities,omitempty"`
+	MessageID int64            `json:"message_id"`
+	From      *TelegramUser    `json:"from,omitempty"`
+	Chat      TelegramChat     `json:"chat"`
+	Text      string           `json:"text"`
 }
 
 // TelegramUser represents a Telegram user.

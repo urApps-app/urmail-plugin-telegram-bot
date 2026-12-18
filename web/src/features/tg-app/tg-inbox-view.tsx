@@ -28,6 +28,7 @@ import type {
   TgMailboxBinding,
   TgMessageItem,
 } from "./tg-app-api";
+import { hasScope, validGeneration } from "./tg-app-api";
 import type { LeftSwipeAction } from "./tg-app-prefs";
 import {
   formatRelativeMailTime,
@@ -80,10 +81,27 @@ function messageKey(
 ): string {
   const mbId = item.mailbox_id ?? fallbackMailboxId;
   const fld = item.folder ?? fallbackFolder;
-  return `${mbId}:${fld}:${item.uid}`;
+  return JSON.stringify([mbId, fld, item.uid_validity, item.uid]);
+}
+
+export function visibleSnippet(snippet?: string) {
+  if (!snippet) return "";
+  const clean = snippet
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<(style|script)\b[^>]*>[\s\S]*$/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  // Providers sometimes return an excerpt starting inside a style element.
+  return /(?:^|[;{\s])(?:-webkit-[\w-]+|font(?:-[\w-]+)?|border(?:-[\w-]+)?|padding(?:-\w+)?|background(?:-color)?|color|display|margin(?:-\w+)?|line-height|text-(?:align|decoration)|width|height)\s*:[^{};]+[;}!]|@(?:media|font-face)\b|[.#][\w-]+\s*\{/i.test(
+    clean,
+  )
+    ? ""
+    : clean;
 }
 
 interface SwipeRowProps {
+  writable: boolean;
   item: TgMessageItem;
   unified: boolean;
   showRecipient: boolean;
@@ -98,6 +116,7 @@ interface SwipeRowProps {
 }
 
 function SwipeMessageRow({
+  writable,
   item,
   unified,
   showRecipient,
@@ -134,6 +153,7 @@ function SwipeMessageRow({
     };
   }, [selectMode, item.uid, item.uid_validity, item.mailbox_id, item.folder]);
 
+  const snippet = visibleSnippet(item.snippet);
   const displayAddress = showRecipient ? item.to || item.from : item.from;
   const sender = useMemo(
     () => parseSenderVisual(displayAddress),
@@ -254,9 +274,9 @@ function SwipeMessageRow({
       <div
         role="button"
         tabIndex={0}
-        onTouchStart={onTouchStart}
-        onTouchMove={onTouchMove}
-        onTouchEnd={onTouchEnd}
+        onTouchStart={writable && !selectMode ? onTouchStart : undefined}
+        onTouchMove={writable && !selectMode ? onTouchMove : undefined}
+        onTouchEnd={writable && !selectMode ? onTouchEnd : undefined}
         onTouchCancel={() => {
           resetSwipe();
           blockClick.current = true;
@@ -267,6 +287,7 @@ function SwipeMessageRow({
             return;
           }
           if (selectMode) {
+            if (!writable) return;
             hapticSelection();
             onToggleSelect();
           } else {
@@ -276,8 +297,9 @@ function SwipeMessageRow({
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            if (selectMode) onToggleSelect();
-            else onOpen();
+            if (selectMode) {
+              if (writable) onToggleSelect();
+            } else onOpen();
           }
         }}
         style={{
@@ -295,7 +317,7 @@ function SwipeMessageRow({
             : ""
         }`}
       >
-        {selectMode ? (
+        {selectMode && writable ? (
           <div
             className={`mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
               selected
@@ -353,16 +375,16 @@ function SwipeMessageRow({
               t("tg_app.no_subject", { defaultValue: "(无主题)" })}
           </div>
 
-          {(item.snippet || (unified && item.mailbox_address)) && (
+          {(snippet || (unified && item.mailbox_address)) && (
             <div className="mt-0.5 flex items-center gap-1.5">
               {unified && item.mailbox_address && (
                 <span className="shrink-0 rounded bg-[var(--tg-theme-secondary-bg-color,hsl(var(--muted)))] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
                   {item.mailbox_address.split("@")[0]}
                 </span>
               )}
-              {item.snippet && (
+              {snippet && (
                 <p className="truncate text-xs text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                  {item.snippet}
+                  {snippet}
                 </p>
               )}
             </div>
@@ -410,12 +432,29 @@ export function TgInboxView({
   const showRecipient = !isUnified && isSentOrDraftsFolder(folder, folders);
   const canArchive = isUnified || !isArchiveFolder(folder, folders);
 
+  const rowBinding = (m: TgMessageItem) =>
+    bindings.find((b) => b.mailbox_id === (m.mailbox_id ?? activeMailboxId));
+  const writable = (m: TgMessageItem) =>
+    validGeneration(m.uid_validity) && hasScope(rowBinding(m), "mail:write");
+  const canSelect = messages.some(writable);
+  useEffect(() => {
+    setSelectedKeys(new Set());
+    setSelectMode(false);
+  }, [loading, folder, activeMailboxId, unreadOnly, starredOnly]);
   const selectedItems = useMemo(
     () =>
-      messages.filter((m) =>
-        selectedKeys.has(messageKey(m, activeMailboxId, folder)),
+      messages.filter(
+        (m) =>
+          validGeneration(m.uid_validity) &&
+          hasScope(
+            bindings.find(
+              (b) => b.mailbox_id === (m.mailbox_id ?? activeMailboxId),
+            ),
+            "mail:write",
+          ) &&
+          selectedKeys.has(messageKey(m, activeMailboxId, folder)),
       ),
-    [messages, selectedKeys, activeMailboxId, folder],
+    [messages, selectedKeys, activeMailboxId, folder, bindings],
   );
 
   const exitSelectMode = () => {
@@ -488,24 +527,28 @@ export function TgInboxView({
             ))}
           </select>
 
-          <Button
-            type="button"
-            size="sm"
-            variant={selectMode ? "default" : "outline"}
-            className="h-9 w-9 shrink-0 rounded-xl p-0"
-            aria-label={t("tg_app.multi_select", { defaultValue: "批量选择" })}
-            onClick={() => {
-              hapticSelection();
-              if (selectMode) exitSelectMode();
-              else setSelectMode(true);
-            }}
-          >
-            {selectMode ? (
-              <X className="h-4 w-4" />
-            ) : (
-              <CheckSquare className="h-4 w-4" />
-            )}
-          </Button>
+          {canSelect && (
+            <Button
+              type="button"
+              size="sm"
+              variant={selectMode ? "default" : "outline"}
+              className="h-9 w-9 shrink-0 rounded-xl p-0"
+              aria-label={t("tg_app.multi_select", {
+                defaultValue: "批量选择",
+              })}
+              onClick={() => {
+                hapticSelection();
+                if (selectMode) exitSelectMode();
+                else setSelectMode(true);
+              }}
+            >
+              {selectMode ? (
+                <X className="h-4 w-4" />
+              ) : (
+                <CheckSquare className="h-4 w-4" />
+              )}
+            </Button>
+          )}
 
           <Button
             type="button"
@@ -531,7 +574,8 @@ export function TgInboxView({
               value={searchQuery}
               onChange={(e) => onSearchQueryChange(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") onSearchSubmit();
+                if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                  onSearchSubmit();
               }}
               placeholder={t("tg_app.search_placeholder", {
                 defaultValue: "搜索主题或发件人...",
@@ -624,7 +668,7 @@ export function TgInboxView({
       </div>
 
       {/* Multi-select bar */}
-      {selectMode && (
+      {selectMode && canSelect && (
         <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-[var(--tg-theme-secondary-bg-color,hsl(var(--muted)/0.7))] px-3 py-2 text-xs">
           <span className="font-medium">
             {t("tg_app.selected_count", {
@@ -668,16 +712,22 @@ export function TgInboxView({
                 {t("tg_app.archive", { defaultValue: "归档" })}
               </Button>
             )}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={selectedItems.length === 0 || batchBusy}
-              className="h-7 rounded-lg px-2 text-xs text-destructive"
-              onClick={() => void runBatch("delete")}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </Button>
+            {selectedItems.length > 0 &&
+              selectedItems.every((m) =>
+                hasScope(rowBinding(m), "mail:delete"),
+              ) && (
+                <Button
+                  aria-label={t("tg_app.delete")}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={batchBusy}
+                  className="h-7 rounded-lg px-2 text-xs text-destructive"
+                  onClick={() => void runBatch("delete")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              )}
           </div>
         </div>
       )}
@@ -713,20 +763,26 @@ export function TgInboxView({
           <div className="divide-y divide-border/50">
             {messages.map((m) => {
               const key = messageKey(m, activeMailboxId, folder);
+              const swipe =
+                leftSwipeAction === "delete" &&
+                !hasScope(rowBinding(m), "mail:delete")
+                  ? "archive"
+                  : leftSwipeAction;
               return (
                 <SwipeMessageRow
-                  key={key + ":" + m.uid_validity}
+                  key={key}
+                  writable={writable(m)}
                   item={m}
                   unified={isUnified}
                   showRecipient={showRecipient}
                   canArchive={canArchive}
-                  leftSwipeAction={leftSwipeAction}
+                  leftSwipeAction={swipe}
                   selectMode={selectMode}
                   selected={selectedKeys.has(key)}
                   onToggleSelect={() => toggleSelectItem(m)}
                   onOpen={() => onOpenMessage(m)}
                   onSwipeLeft={() => {
-                    if (leftSwipeAction === "delete") {
+                    if (swipe === "delete") {
                       void confirmTelegramAction(
                         t("tg_app.confirm_delete_msg", {
                           defaultValue: "确定要删除这封邮件吗？",
@@ -752,7 +808,7 @@ export function TgInboxView({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={loadingMore}
+                disabled={loadingMore || loading}
                 className="h-9 w-full rounded-xl text-xs"
                 onClick={onLoadMore}
               >

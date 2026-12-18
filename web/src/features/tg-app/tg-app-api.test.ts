@@ -4,6 +4,10 @@ import {
   getTgOpsStatus,
   authenticateMiniApp,
   enqueueTgMail,
+  getTgDraft,
+  saveTgDraft,
+  updateTgBinding,
+  deleteTgBinding,
   queueFailureKey,
   setTgToken,
 } from "./tg-app-api";
@@ -264,5 +268,103 @@ describe("Mini App API transport", () => {
       }),
     ).rejects.toThrow("MAILBOX_MESSAGE_TOO_LARGE");
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("pins settings and draft operations to the original link and stages complete attachments", async () => {
+    const calls: {
+      url: URL;
+      method?: string;
+      body: Record<string, unknown>;
+    }[] = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = new URL(String(input), "https://fixture.invalid");
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      calls.push({ url, method: init?.method, body });
+      if (body.action === "stage") return Response.json({ part_id: "part" });
+      return Response.json({
+        uid: 5,
+        uid_validity: 11,
+        draft_version: "proof",
+        subject: "Reply",
+        body: "complete",
+        to: [],
+        cc: [],
+        bcc: [],
+        attachments: [],
+      });
+    });
+    await updateTgBinding(9, 73, { notify_enabled: false });
+    await deleteTgBinding(9, 73);
+    const attachment = {
+      filename: "a.txt",
+      content_type: "text/plain",
+      content_base64: "YWI=",
+    };
+    await saveTgDraft(
+      9,
+      "once",
+      { to: [], subject: "Reply", body: "complete", attachments: [attachment] },
+      undefined,
+      73,
+    );
+    await getTgDraft(9, { uid: 5, uid_validity: 11 }, true, 73);
+    expect(calls.map((c) => c.url.searchParams.get("link_id"))).toEqual(
+      Array(5).fill("73"),
+    );
+    expect(calls.map((c) => c.method)).toEqual([
+      "PATCH",
+      "DELETE",
+      "POST",
+      "POST",
+      "GET",
+    ]);
+    expect(calls[2].body).toMatchObject({
+      action: "stage",
+      key: "once",
+      part: attachment,
+    });
+    expect(calls[3].body).toMatchObject({ parts: [["part"]], key: "once" });
+    expect(calls[4].url.searchParams.get("latest")).toBe("1");
+    expect(calls[4].url.searchParams.get("uid_validity")).toBe("11");
+  });
+  it("never turns an incomplete preview into an editable draft", async () => {
+    globalThis.fetch = vi.fn(async () =>
+      Response.json({
+        uid: 7,
+        uid_validity: 5,
+        draft_version: "proof",
+        body: "preview",
+        to: [],
+      }),
+    );
+    await expect(getTgDraft(9, { uid: 7, uid_validity: 5 })).rejects.toThrow(
+      "DRAFT_INCOMPLETE",
+    );
+  });
+  it("queries the same key on ambiguous conflicts before calling the draft writer", async () => {
+    const actions: { key: string; action: string }[] = [];
+    globalThis.fetch = vi.fn(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      actions.push(body);
+      if (body.action === "submit")
+        return Response.json({ error: "MAIL_QUEUE_ERROR" }, { status: 409 });
+      return Response.json({
+        id: 5,
+        key: body.key,
+        status: "sent",
+        server_time: new Date().toISOString(),
+        send_at: new Date().toISOString(),
+      });
+    });
+    const msg = { to: ["friend@example.org"], subject: "sample", body: "one" };
+    await expect(enqueueTgMail(321, msg)).rejects.toMatchObject({
+      status: 409,
+    });
+    const save = vi.fn();
+    const result = await enqueueTgMail(321, msg, undefined, save);
+    expect(result.recovered).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    expect(actions.map((c) => c.action)).toEqual(["submit", "query"]);
+    expect(actions[0].key).toBe(actions[1].key);
   });
 });

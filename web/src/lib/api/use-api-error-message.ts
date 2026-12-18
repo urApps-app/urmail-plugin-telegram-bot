@@ -24,7 +24,12 @@ export function useApiErrorMessage(fallbackKey = "error.REQUEST_FAILED") {
       ) {
         return t(err.messageKey, params);
       }
-      return t(fallbackKey);
+      if (i18n.exists(fallbackKey)) return t(fallbackKey);
+      return t(
+        key === "error.MESSAGE_CHANGED"
+          ? "tg_app.mini_stale"
+          : "tg_app.mini_network",
+      );
     },
     [t, i18n, fallbackKey],
   );

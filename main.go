@@ -86,6 +86,20 @@ func (sdkPlatform) KVPut(_ context.Context, key string, val []byte, ttlSeconds i
 	return nil
 }
 
+func (sdkPlatform) KVClaim(_ context.Context, key string, ttl int64) (bool, error) {
+	resp, err := plugingo.KVConditionalPut(plugingo.KVConditionalPutRequest{ConditionalKey: key, IfDigest: "absent", ValueB64: "MQ==", TTLSeconds: ttl})
+	if err != nil {
+		return false, err
+	}
+	if resp.Error == "KV_CONFLICT" {
+		return false, nil
+	}
+	if resp.Error != "" {
+		return false, errors.New(resp.Error)
+	}
+	return resp.OK, nil
+}
+
 func (sdkPlatform) KVDelete(_ context.Context, key string) error {
 	resp, err := plugingo.KVDelete(key)
 	if err != nil {

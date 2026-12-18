@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Activity,
@@ -22,7 +22,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useApiErrorMessage } from "@/lib/api/use-api-error-message";
-import { formatH23DateTime, formatH23Time } from "@/lib/format-h23";
+import { formatH23DateTime } from "@/lib/format-h23";
 import { hapticImpact, hapticSelection, hapticSuccess } from "./telegram-sdk";
 import { getTgOpsStatus, TgOpsStatus } from "./tg-app-api";
 import { formatFileSize } from "./tg-app-utils";
@@ -30,6 +30,7 @@ import { formatFileSize } from "./tg-app-utils";
 export interface TgOpsViewProps {
   hasMailboxes: boolean;
   onBindMailbox: () => void;
+  onAccessLost?: () => void;
 }
 
 type OpsSectionFilter = "all" | "delivery" | "resources" | "system";
@@ -55,7 +56,11 @@ function daysUntil(iso?: string): number | null {
   return Math.ceil((ts - Date.now()) / 86_400_000);
 }
 
-export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
+export function TgOpsView({
+  hasMailboxes,
+  onBindMailbox,
+  onAccessLost,
+}: TgOpsViewProps) {
   const { t } = useTranslation();
   const errorMessage = useApiErrorMessage();
 
@@ -69,27 +74,69 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
   const [expandedPlugins, setExpandedPlugins] = useState(false);
   const [expandedErrors, setExpandedErrors] = useState(false);
 
-  const loadStatus = useCallback(
-    async (withHaptic = false) => {
-      setLoading(true);
+  const callbacks = useRef({ errorMessage, onAccessLost });
+  callbacks.current = { errorMessage, onAccessLost };
+  const sequence = useRef(0);
+  const revoked = useRef(false);
+  const mounted = useRef(false);
+  const [denied, setDenied] = useState(false);
+  const loadStatus = useCallback(async (withHaptic = false) => {
+    if (revoked.current) return;
+    const request = ++sequence.current;
+    setLoading(true);
+    try {
+      const result = await getTgOpsStatus();
+      if (request !== sequence.current || revoked.current) return;
+      setStatus(result);
       setError(null);
-      try {
-        const res = await getTgOpsStatus();
-        setStatus(res);
-        if (withHaptic) hapticSuccess();
-      } catch (err: unknown) {
-        setError(errorMessage(err));
-      } finally {
+      if (withHaptic) hapticSuccess();
+    } catch (err: unknown) {
+      if (!mounted.current) return;
+      const { status: code, code: reason } = (err ?? {}) as {
+        status?: number;
+        code?: string;
+      };
+      if (
+        code === 401 ||
+        code === 403 ||
+        reason === "TELEGRAM_NOT_CONFIGURED"
+      ) {
+        revoked.current = true;
+        ++sequence.current;
+        setStatus(null);
+        setDenied(true);
         setLoading(false);
+        callbacks.current.onAccessLost?.();
+        return;
       }
-    },
-    [errorMessage],
-  );
-
+      if (request === sequence.current)
+        setError(callbacks.current.errorMessage(err));
+    } finally {
+      if (request === sequence.current) setLoading(false);
+    }
+  }, []);
   useEffect(() => {
-    void loadStatus(false);
+    mounted.current = true;
+    const refresh = () => {
+      if (!document.hidden) void loadStatus();
+    };
+    const visibility = () => {
+      if (document.hidden) {
+        ++sequence.current;
+        setStatus(null);
+        setLoading(true);
+      } else refresh();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      ++sequence.current;
+      mounted.current = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", visibility);
+    };
   }, [loadStatus]);
-
   const services = useMemo(
     () =>
       Object.entries(status?.service_health ?? {}).sort(([a], [b]) =>
@@ -100,8 +147,11 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
 
   const isHealthyValue = (val: string) => {
     const low = val.toLowerCase();
-    if (low === "ok" || low === "healthy" || low.includes("active")) return true;
-    const outboxMatch = val.trim().match(/^(\d+)\s+failed,\s+(\d+)\s+pending$/i);
+    if (low === "ok" || low === "healthy" || /^\d+ active$/.test(low))
+      return true;
+    const outboxMatch = val
+      .trim()
+      .match(/^(\d+)\s+failed,\s+(\d+)\s+pending$/i);
     if (outboxMatch) return Number(outboxMatch[1]) === 0;
     return false;
   };
@@ -170,7 +220,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
         defaultValue: `${outboxMatch[1]} 失败 / ${outboxMatch[2]} 待处理`,
       });
     }
-    return trimmed;
+    return t("tg_app.ops_backup_unknown", { defaultValue: "未知" });
   };
 
   const localizeBackupState = (raw: string) => {
@@ -199,7 +249,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
         case "skipped":
           return t("tg_app.ops_backup_skipped", { defaultValue: "已跳过" });
         default:
-          return s;
+          return t("tg_app.ops_backup_unknown", { defaultValue: "未知" });
       }
     };
     const m = trimmed.match(/^([^(]+?)\s*\(([^)]+)\)$/);
@@ -248,22 +298,75 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
       typeof status.aliases === "number" ||
       typeof status.admins === "number");
 
-  const deliveryTotal =
-    (status?.delivery_24h?.sent ?? 0) +
-    (status?.delivery_24h?.deferred ?? 0) +
-    (status?.delivery_24h?.bounced ?? 0);
+  const delivery = status?.delivery_24h;
+  const deliveryTotal = (delivery?.sent ?? 0) + (delivery?.bounced ?? 0);
   const deliverySuccessPct =
-    deliveryTotal > 0
-      ? Math.round(((status?.delivery_24h?.sent ?? 0) / deliveryTotal) * 100)
+    delivery && deliveryTotal > 0 && delivery.unassigned !== undefined
+      ? Number(((100 * delivery.sent) / deliveryTotal).toFixed(1))
       : null;
-
-  const storageUsed = status?.mailbox_storage_bytes ?? 0;
+  const storageUsed = status?.mailbox_limited_bytes;
   const storageQuota = status?.mailbox_quota_bytes ?? 0;
+  const unknownUsage = (status?.mailbox_usage_unknown ?? 0) > 0;
   const storagePct =
-    storageQuota > 0
-      ? Math.min(100, Math.round((storageUsed / storageQuota) * 100))
+    storageQuota > 0 && storageUsed !== undefined && !unknownUsage
+      ? (100 * storageUsed) / storageQuota
       : null;
-
+  const observed = status?.observed_at ?? status?.checked_at;
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const unknown = t("tg_app.ops_backup_unknown", { defaultValue: "未知" });
+  const queueAvailable = status?.queue?.available === true;
+  const unavailable = Object.entries(status?.sources ?? {}).filter(
+    ([, ok]) => !ok,
+  );
+  const reasons: Record<string, string> = {
+    timeout: t("tg_app.ops_timeout", { defaultValue: "操作超时" }),
+    storage: t("tg_app.ops_storage_error", { defaultValue: "存储空间不足" }),
+    denied: t("tg_app.ops_denied", { defaultValue: "访问被拒绝" }),
+    network: t("tg_app.ops_network", { defaultValue: "网络连接失败" }),
+  };
+  const reasonLabel = (code: string) =>
+    Object.hasOwn(reasons, code)
+      ? reasons[code]
+      : t("tg_app.ops_other", { defaultValue: "请在控制台复核失败原因" });
+  const sourceNames: Record<string, string> = {
+    queue: t("tg_app.ops_queue_depth"),
+    host: t("tg_app.ops_host_resources"),
+    config: t("tg_app.ops_config_sync"),
+    certificates: t("tg_app.ops_tls_certs"),
+    certificate_inventory: t("tg_app.ops_inventory"),
+    backups: t("tg_app.ops_last_backup"),
+    alerts: t("tg_app.ops_alerts"),
+    plugins: t("tg_app.ops_plugins_title"),
+    domains: t("tg_app.ops_svc_domains"),
+    mailboxes: t("tg_app.ops_svc_mailboxes"),
+    resources: t("tg_app.ops_resources"),
+    outbox: t("tg_app.ops_svc_outbox"),
+    delivery: t("tg_app.ops_delivery_24h"),
+  };
+  const preview = (shown: number, total?: number) =>
+    total !== undefined && shown < total ? (
+      <p className="mt-1 text-xs text-muted-foreground">
+        {t("tg_app.ops_preview", {
+          shown,
+          total,
+          defaultValue: `已显示 ${shown} / 共 ${total}`,
+        })}
+      </p>
+    ) : null;
+  const alertTitle = (kind: string) => {
+    switch (kind) {
+      case "theme_incompatible":
+        return t("tg_app.ops_theme");
+      case "plugin_incompatible":
+        return t("tg_app.ops_plugin");
+      case "hook_stage_safe_mode":
+        return t("tg_app.ops_hook");
+      case "queue_pressure":
+        return t("tg_app.ops_pressure");
+      default:
+        return t("tg_app.ops_alerts");
+    }
+  };
   const firingAlerts = (status?.alerts?.items ?? []).filter(
     (a) => a.state === "firing",
   );
@@ -289,6 +392,12 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
     },
   ];
 
+  if (denied)
+    return (
+      <p className="p-4" role="alert">
+        {t("tg_app.ops_access_lost")}
+      </p>
+    );
   return (
     <div className="space-y-3 p-3 pb-6">
       <div className="flex items-center justify-between">
@@ -303,19 +412,33 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
           size="sm"
           variant="outline"
           disabled={loading}
-          className="h-8 rounded-lg text-xs"
+          className="min-h-10 rounded-lg text-xs"
           onClick={() => {
             hapticImpact("light");
             void loadStatus(true);
           }}
         >
           <RefreshCw
-            className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+            className={`mr-1.5 h-3.5 w-3.5 ${loading ? "motion-safe:animate-spin" : ""}`}
           />
           {t("tg_app.refresh", { defaultValue: "刷新" })}
         </Button>
       </div>
 
+      <div
+        role="status"
+        className="flex items-center gap-1 text-xs text-muted-foreground"
+      >
+        <Clock className="h-3 w-3" />
+        {loading
+          ? t("tg_app.ops_refreshing", { defaultValue: "正在获取运维状态…" })
+          : null}
+        {observed &&
+          t("tg_app.ops_checked_at", {
+            time: formatH23DateTime(observed) + " " + timezone,
+            defaultValue: `更新于 ${formatH23DateTime(observed)} ${timezone}`,
+          })}
+      </div>
       {/* Section filter pills */}
       <div className="grid grid-cols-4 gap-1 rounded-xl bg-muted/50 p-1">
         {filterTabs.map((tab) => {
@@ -323,12 +446,13 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
           return (
             <button
               key={tab.id}
+              aria-pressed={active}
               type="button"
               onClick={() => {
                 hapticSelection();
                 setSection(tab.id);
               }}
-              className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+              className={`min-h-10 rounded-lg py-1.5 text-xs font-medium transition-colors ${
                 active
                   ? "bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] text-foreground shadow-sm"
                   : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
@@ -341,20 +465,29 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-2xl bg-destructive/10 p-3 text-xs text-destructive">
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-2xl bg-destructive/10 p-3 text-xs text-destructive"
+        >
           <ShieldAlert className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
+          <span>
+            {error}{" "}
+            {status &&
+              t("tg_app.ops_stale", {
+                defaultValue: "正在显示上次成功读取的内容",
+              })}
+          </span>
         </div>
       )}
 
       {loading && !status ? (
         <div className="space-y-2.5">
-          <div className="h-14 animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
+          <div className="h-14 motion-safe:animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
           <div className="grid grid-cols-2 gap-2.5">
-            <div className="h-20 animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
-            <div className="h-20 animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
+            <div className="h-20 motion-safe:animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
+            <div className="h-20 motion-safe:animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
           </div>
-          <div className="h-32 animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
+          <div className="h-32 motion-safe:animate-pulse rounded-2xl bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))]" />
         </div>
       ) : status ? (
         <>
@@ -370,6 +503,19 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
             </div>
           )}
 
+          {unavailable.length > 0 && (
+            <p
+              role="status"
+              className="rounded-xl border p-3 text-xs text-muted-foreground"
+            >
+              {t("tg_app.ops_unavailable", {
+                sources: unavailable
+                  .map(([key]) => sourceNames[key] ?? unknown)
+                  .join(" / "),
+                defaultValue: "部分状态未采集",
+              })}
+            </p>
+          )}
           {/* Alerts & Readiness Summary */}
           <div
             className={`rounded-2xl border p-3.5 ${
@@ -380,7 +526,14 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium">
-                {firingCount > 0 ? (
+                {!status.alerts ? (
+                  <>
+                    <AlertTriangle className="size-4" />
+                    {t("tg_app.ops_alerts_unknown", {
+                      defaultValue: "告警状态未知",
+                    })}
+                  </>
+                ) : firingCount > 0 ? (
                   <>
                     <Bell className="h-4 w-4 text-destructive" />
                     <span className="text-destructive">
@@ -395,7 +548,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                     <ShieldCheck className="h-4 w-4 text-emerald-500" />
                     <span>
                       {t("tg_app.ops_alerts_clear", {
-                        defaultValue: "运行正常 · 无活跃告警",
+                        defaultValue: "无活跃告警",
                       })}
                     </span>
                   </>
@@ -409,8 +562,12 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                   className="rounded-full px-2 py-0.5 text-[10px]"
                 >
                   {status.config_status.converged
-                    ? t("tg_app.ops_cfg_converged", { defaultValue: "配置已收敛" })
-                    : t("tg_app.ops_cfg_drifted", { defaultValue: "配置未同步" })}
+                    ? t("tg_app.ops_cfg_converged", {
+                        defaultValue: "配置已收敛",
+                      })
+                    : t("tg_app.ops_cfg_drifted", {
+                        defaultValue: "配置未同步",
+                      })}
                 </Badge>
               )}
             </div>
@@ -457,6 +614,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
 
             {firingAlerts.length > 0 && (
               <div className="mt-2.5 space-y-1.5 border-t border-destructive/20 pt-2">
+                {preview(firingAlerts.length, firingCount)}
                 {firingAlerts.map((alert) => (
                   <div
                     key={alert.alert_key}
@@ -464,14 +622,30 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                   >
                     <div className="min-w-0">
                       <div className="truncate font-medium text-destructive">
-                        {alert.kind || alert.alert_key}
+                        {alertTitle(alert.kind)}
                       </div>
-                      <div className="truncate text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                        {alert.alert_key}
+                      <div className="break-words text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                        {alert.alert_key.startsWith(alert.kind + ":") &&
+                        /^[a-zA-Z0-9_.:-]{1,96}$/.test(alert.alert_key) &&
+                        [
+                          "theme_incompatible",
+                          "plugin_incompatible",
+                          "hook_stage_safe_mode",
+                        ].includes(alert.kind)
+                          ? alert.alert_key.slice(alert.kind.length + 1)
+                          : null}{" "}
+                        {t("tg_app.ops_review")}
                       </div>
                     </div>
                     <span className="shrink-0 text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                      {formatH23Time(alert.last_seen_at)}
+                      {t("tg_app.ops_seen")}{" "}
+                      {formatH23DateTime(alert.last_seen_at)}
+                      {Date.now() - Date.parse(alert.last_seen_at) >=
+                        86400000 && (
+                        <strong className="block text-amber-600">
+                          {t("tg_app.ops_old_alert")}
+                        </strong>
+                      )}
                     </span>
                   </div>
                 ))}
@@ -491,7 +665,9 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                   </div>
                   <div className="mt-1 flex items-baseline gap-1.5">
                     <span className="text-2xl font-semibold tabular-nums">
-                      {status.queue_depth ?? 0}
+                      {queueAvailable
+                        ? (status.queue_depth ?? unknown)
+                        : unknown}
                     </span>
                     {status.queue?.truncated && (
                       <span className="text-[10px] text-amber-500">+</span>
@@ -525,7 +701,9 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                       (status.deferred_count ?? 0) > 0 ? "text-amber-500" : ""
                     }`}
                   >
-                    {status.deferred_count ?? 0}
+                    {queueAvailable
+                      ? (status.deferred_count ?? unknown)
+                      : unknown}
                   </div>
                   {(status.queue?.oldest_age_seconds ?? 0) > 0 && (
                     <div className="mt-1 text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
@@ -552,7 +730,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                       <span className="text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
                         {t("tg_app.ops_delivery_rate", {
                           pct: deliverySuccessPct,
-                          defaultValue: `成功率 ${deliverySuccessPct}%`,
+                          defaultValue: `最终成功率 ${deliverySuccessPct}%`,
                         })}
                       </span>
                     )}
@@ -602,13 +780,25 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                     </div>
                   </div>
 
+                  {delivery?.unassigned !== undefined && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      {t("tg_app.ops_events", {
+                        unassigned: delivery.unassigned,
+                        attempts: delivery.deferred_attempts ?? 0,
+                      })}
+                    </p>
+                  )}
                   {status.recent_delivery_errors &&
                     status.recent_delivery_errors.length > 0 && (
                       <div className="mt-2.5 border-t border-border/50 pt-2">
                         <button
                           type="button"
+                          aria-expanded={expandedErrors}
+                          aria-controls={
+                            expandedErrors ? "ops-Errors" : undefined
+                          }
                           onClick={() => setExpandedErrors((v) => !v)}
-                          className="flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                          className="min-h-10 flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
                         >
                           <span>
                             {t("tg_app.ops_recent_delivery_errors", {
@@ -623,7 +813,10 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                           )}
                         </button>
                         {expandedErrors && (
-                          <div className="mt-2 divide-y divide-border/40">
+                          <div
+                            id="ops-Errors"
+                            className="mt-2 divide-y divide-border/40"
+                          >
                             {status.recent_delivery_errors.map((errItem, i) => (
                               <div
                                 key={`${errItem.occurred_at}-${i}`}
@@ -631,7 +824,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                               >
                                 <div className="min-w-0">
                                   <span className="font-medium">
-                                    {errItem.recipient_domain || "—"}
+                                    {errItem.recipient_domain || unknown}
                                   </span>
                                   {errItem.dsn && (
                                     <span className="ml-1.5 text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
@@ -649,10 +842,14 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                                     }
                                     className="rounded-full px-1.5 py-0 text-[10px]"
                                   >
-                                    {errItem.status}
+                                    {errItem.status === "deferred"
+                                      ? t("tg_app.ops_delivery_deferred")
+                                      : errItem.status === "expired"
+                                        ? t("tg_app.ops_delivery_expired")
+                                        : t("tg_app.ops_delivery_bounced")}
                                   </Badge>
                                   <span className="text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                                    {formatH23Time(errItem.occurred_at)}
+                                    {formatH23DateTime(errItem.occurred_at)}
                                   </span>
                                 </div>
                               </div>
@@ -760,23 +957,49 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                     )}
                   </div>
 
-                  {storagePct !== null && (
+                  {typeof status.mailbox_storage_bytes === "number" && (
+                    <div className="mt-3 space-y-1 text-xs">
+                      {status.mailbox_unlimited !== undefined && (
+                        <p>
+                          {t("tg_app.ops_quota_details", {
+                            unlimited: status.mailbox_unlimited,
+                            zero: status.mailbox_zero_quota ?? 0,
+                            over: unknownUsage
+                              ? unknown
+                              : (status.mailbox_over_quota ?? 0),
+                          })}
+                        </p>
+                      )}
+                      {unknownUsage && (
+                        <p className="text-amber-600">
+                          {t("tg_app.ops_usage_unknown", {
+                            count: status.mailbox_usage_unknown,
+                          })}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {storagePct !== null && storageUsed !== undefined && (
                     <div className="mt-3 space-y-1">
                       <div className="flex items-center justify-between text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
                         <span>
                           {t("tg_app.ops_quota_usage", {
-                            defaultValue: "总配额使用率",
+                            defaultValue: "有限额邮箱使用率",
                           })}
                         </span>
                         <span className="tabular-nums">
                           {formatFileSize(storageUsed)} /{" "}
-                          {formatFileSize(storageQuota)} ({storagePct}%)
+                          {formatFileSize(storageQuota)} (
+                          {storagePct > 0 && storagePct < 0.01
+                            ? "<0.01"
+                            : Number(storagePct.toFixed(2))}
+                          %)
                         </span>
                       </div>
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                         <div
                           className={`h-full rounded-full transition-all ${progressTone(storagePct)}`}
-                          style={{ width: `${storagePct}%` }}
+                          style={{ width: `${Math.min(100, storagePct)}%` }}
                         />
                       </div>
                     </div>
@@ -786,8 +1009,12 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                     <div className="mt-3 border-t border-border/50 pt-2">
                       <button
                         type="button"
+                        aria-expanded={expandedDomains}
+                        aria-controls={
+                          expandedDomains ? "ops-Domains" : undefined
+                        }
                         onClick={() => setExpandedDomains((v) => !v)}
-                        className="flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                        className="min-h-10 flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
                       >
                         <span>
                           {t("tg_app.ops_domain_breakdown", {
@@ -802,7 +1029,11 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                         )}
                       </button>
                       {expandedDomains && (
-                        <div className="mt-2 divide-y divide-border/40">
+                        <div
+                          id="ops-Domains"
+                          className="mt-2 divide-y divide-border/40"
+                        >
+                          {preview(status.domain_list.length, status.domains)}
                           {status.domain_list.map((dom) => (
                             <div
                               key={dom.fqdn}
@@ -934,7 +1165,9 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-2">
                   <span className="text-sm font-medium">
-                    {localizeBackupState(status.last_backup_status)}
+                    {localizeBackupState(
+                      status.last_backup_status ?? "unknown",
+                    )}
                   </span>
                   {status.last_backup_at && (
                     <span className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
@@ -971,7 +1204,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                 ) : null}
                 {status.last_backup_error && (
                   <div className="mt-1.5 text-[11px] text-destructive">
-                    {status.last_backup_error}
+                    {reasonLabel(status.last_backup_error)}
                   </div>
                 )}
 
@@ -979,8 +1212,12 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                   <div className="mt-2.5 border-t border-border/50 pt-2">
                     <button
                       type="button"
+                      aria-expanded={expandedBackups}
+                      aria-controls={
+                        expandedBackups ? "ops-Backups" : undefined
+                      }
                       onClick={() => setExpandedBackups((v) => !v)}
-                      className="flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                      className="min-h-10 flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
                     >
                       <span>
                         {t("tg_app.ops_backup_history", {
@@ -995,7 +1232,10 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                       )}
                     </button>
                     {expandedBackups && (
-                      <div className="mt-2 divide-y divide-border/40">
+                      <div
+                        id="ops-Backups"
+                        className="mt-2 divide-y divide-border/40"
+                      >
                         {status.recent_backups.map((run, i) => (
                           <div
                             key={`${run.started_at}-${i}`}
@@ -1031,148 +1271,161 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
               </div>
 
               {/* TLS Certificates */}
-              {status.tls_certs && (
-                <div className="rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-3.5">
-                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                    <Lock className="h-3.5 w-3.5" />
-                    <span>
-                      {t("tg_app.ops_tls_certs", {
-                        defaultValue: "TLS 证书状态",
-                      })}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-xl bg-muted/40 px-2 py-2">
-                      <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                        {t("tg_app.ops_tls_total", {
-                          defaultValue: "证书总数",
+              {status.tls_certs &&
+                (status.sources?.certificates !== false ||
+                  status.sources?.certificate_inventory === true) && (
+                  <div className="rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-3.5">
+                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>
+                        {t("tg_app.ops_tls_certs", {
+                          defaultValue: "TLS 证书状态",
                         })}
-                      </div>
-                      <div className="mt-0.5 text-base font-semibold tabular-nums">
-                        {status.tls_certs.total}
-                      </div>
+                      </span>
                     </div>
-                    <div className="rounded-xl bg-muted/40 px-2 py-2">
-                      <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                        {t("tg_app.ops_tls_expiring", {
-                          defaultValue: "14 天内到期",
-                        })}
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-xl bg-muted/40 px-2 py-2">
+                        <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                          {t("tg_app.ops_tls_total", {
+                            defaultValue: "证书总数",
+                          })}
+                        </div>
+                        <div className="mt-0.5 text-base font-semibold tabular-nums">
+                          {status.tls_certs.total}
+                        </div>
                       </div>
-                      <div
-                        className={`mt-0.5 text-base font-semibold tabular-nums ${
-                          status.tls_certs.expiring_soon > 0
-                            ? "text-amber-500"
-                            : ""
-                        }`}
-                      >
-                        {status.tls_certs.expiring_soon}
-                      </div>
-                    </div>
-                    <div className="rounded-xl bg-muted/40 px-2 py-2">
-                      <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                        {t("tg_app.ops_tls_errors", {
-                          defaultValue: "异常证书",
-                        })}
-                      </div>
-                      <div
-                        className={`mt-0.5 text-base font-semibold tabular-nums ${
-                          status.tls_certs.error_count > 0
-                            ? "text-destructive"
-                            : ""
-                        }`}
-                      >
-                        {status.tls_certs.error_count}
-                      </div>
-                    </div>
-                  </div>
-                  {status.tls_certs.next_expiry_at && (
-                    <div className="mt-2 text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                      {t("tg_app.ops_tls_next_expiry", {
-                        date: formatH23DateTime(
-                          status.tls_certs.next_expiry_at,
-                        ),
-                        defaultValue: `最近到期：${formatH23DateTime(status.tls_certs.next_expiry_at)}`,
-                      })}
-                    </div>
-                  )}
-
-                  {status.tls_certs.items &&
-                    status.tls_certs.items.length > 0 && (
-                      <div className="mt-2.5 border-t border-border/50 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => setExpandedCerts((v) => !v)}
-                          className="flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                      <div className="rounded-xl bg-muted/40 px-2 py-2">
+                        <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                          {t("tg_app.ops_tls_expiring", {
+                            defaultValue: "14 天内到期",
+                          })}
+                        </div>
+                        <div
+                          className={`mt-0.5 text-base font-semibold tabular-nums ${
+                            status.tls_certs.expiring_soon > 0
+                              ? "text-amber-500"
+                              : ""
+                          }`}
                         >
-                          <span>
-                            {t("tg_app.ops_tls_list", {
-                              count: status.tls_certs.items.length,
-                              defaultValue: `证书明细 (${status.tls_certs.items.length})`,
-                            })}
-                          </span>
-                          {expandedCerts ? (
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        {expandedCerts && (
-                          <div className="mt-2 divide-y divide-border/40">
-                            {status.tls_certs.items.map((cert, i) => {
-                              const remDays = daysUntil(cert.not_after);
-                              const bad =
-                                cert.status === "error" ||
-                                cert.status === "expired";
-                              return (
-                                <div
-                                  key={`${cert.primary_domain}-${cert.usage}-${i}`}
-                                  className="py-1.5 text-[11px]"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="min-w-0">
-                                      <span className="truncate font-medium">
-                                        {cert.primary_domain}
-                                      </span>
-                                      <span className="ml-1.5 text-[10px] uppercase text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                                        {cert.usage}
-                                      </span>
-                                    </div>
-                                    <div className="flex shrink-0 items-center gap-1.5">
-                                      {remDays !== null && (
-                                        <span
-                                          className={`text-[10px] tabular-nums ${
-                                            remDays <= 14
-                                              ? "text-amber-500"
-                                              : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
-                                          }`}
-                                        >
-                                          {remDays}d
-                                        </span>
-                                      )}
-                                      <Badge
-                                        variant={
-                                          bad ? "destructive" : "secondary"
-                                        }
-                                        className="rounded-full px-1.5 py-0 text-[10px]"
-                                      >
-                                        {localizeCertStatus(cert.status)}
-                                      </Badge>
-                                    </div>
-                                  </div>
-                                  {cert.last_error && (
-                                    <div className="mt-0.5 truncate text-[10px] text-destructive">
-                                      {cert.last_error}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
+                          {status.tls_certs.expiring_soon}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-muted/40 px-2 py-2">
+                        <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                          {t("tg_app.ops_tls_errors", {
+                            defaultValue: "异常证书",
+                          })}
+                        </div>
+                        <div
+                          className={`mt-0.5 text-base font-semibold tabular-nums ${
+                            status.tls_certs.error_count > 0
+                              ? "text-destructive"
+                              : ""
+                          }`}
+                        >
+                          {status.tls_certs.error_count}
+                        </div>
+                      </div>
+                    </div>
+                    {status.tls_certs.next_expiry_at && (
+                      <div className="mt-2 text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                        {t("tg_app.ops_tls_next_expiry", {
+                          date: formatH23DateTime(
+                            status.tls_certs.next_expiry_at,
+                          ),
+                          defaultValue: `最近到期：${formatH23DateTime(status.tls_certs.next_expiry_at)}`,
+                        })}
                       </div>
                     )}
-                </div>
-              )}
+
+                    {status.tls_certs.items &&
+                      status.tls_certs.items.length > 0 && (
+                        <div className="mt-2.5 border-t border-border/50 pt-2">
+                          <button
+                            type="button"
+                            aria-expanded={expandedCerts}
+                            aria-controls={
+                              expandedCerts ? "ops-Certs" : undefined
+                            }
+                            onClick={() => setExpandedCerts((v) => !v)}
+                            className="min-h-10 flex w-full items-center justify-between text-[11px] font-medium text-[var(--tg-theme-link-color,hsl(var(--primary)))]"
+                          >
+                            <span>
+                              {t("tg_app.ops_tls_list", {
+                                count: status.tls_certs.items.length,
+                                defaultValue: `证书明细 (${status.tls_certs.items.length})`,
+                              })}
+                            </span>
+                            {expandedCerts ? (
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          {expandedCerts && (
+                            <div
+                              id="ops-Certs"
+                              className="mt-2 divide-y divide-border/40"
+                            >
+                              {preview(
+                                status.tls_certs.items.length,
+                                status.tls_certs.total,
+                              )}
+                              {status.tls_certs.items.map((cert, i) => {
+                                const remDays = daysUntil(cert.not_after);
+                                const bad =
+                                  cert.status === "error" ||
+                                  cert.status === "expired";
+                                return (
+                                  <div
+                                    key={`${cert.primary_domain}-${cert.usage} {cert.source}-${i}`}
+                                    className="py-1.5 text-[11px]"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <span className="truncate font-medium">
+                                          {cert.primary_domain}
+                                        </span>
+                                        <span className="ml-1.5 text-[10px] uppercase text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                                          {cert.usage} {cert.source}
+                                        </span>
+                                      </div>
+                                      <div className="flex shrink-0 items-center gap-1.5">
+                                        {remDays !== null && (
+                                          <span
+                                            className={`text-[10px] tabular-nums ${
+                                              remDays <= 14
+                                                ? "text-amber-500"
+                                                : "text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
+                                            }`}
+                                          >
+                                            {remDays}d
+                                          </span>
+                                        )}
+                                        <Badge
+                                          variant={
+                                            bad ? "destructive" : "secondary"
+                                          }
+                                          className="rounded-full px-1.5 py-0 text-[10px]"
+                                        >
+                                          {localizeCertStatus(cert.status)}
+                                        </Badge>
+                                      </div>
+                                    </div>
+                                    {cert.last_error && (
+                                      <div className="mt-0.5 truncate text-[10px] text-destructive">
+                                        {reasonLabel(cert.last_error)}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                  </div>
+                )}
 
               {/* Config Convergence Detail */}
               {status.config_status?.available && (
@@ -1227,7 +1480,7 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                     )}
                     {status.config_status.error && (
                       <div className="mt-1 text-destructive">
-                        {status.config_status.error}
+                        {reasonLabel(status.config_status.error)}
                       </div>
                     )}
                   </div>
@@ -1239,8 +1492,10 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                 <div className="rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-3.5">
                   <button
                     type="button"
+                    aria-expanded={expandedPlugins}
+                    aria-controls={expandedPlugins ? "ops-Plugins" : undefined}
                     onClick={() => setExpandedPlugins((v) => !v)}
-                    className="flex w-full items-center justify-between"
+                    className="min-h-10 flex w-full items-center justify-between"
                   >
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
                       <Puzzle className="h-3.5 w-3.5" />
@@ -1262,7 +1517,14 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                     </div>
                   </button>
                   {expandedPlugins && (
-                    <div className="mt-2 divide-y divide-border/40 border-t border-border/50 pt-1">
+                    <div
+                      id="ops-Plugins"
+                      className="mt-2 divide-y divide-border/40 border-t border-border/50 pt-1"
+                    >
+                      {preview(
+                        status.plugins.items.length,
+                        status.plugins.total,
+                      )}
                       {status.plugins.items.map((p) => (
                         <div
                           key={p.id}
@@ -1293,6 +1555,20 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
                 </div>
               )}
 
+              {status.outbox_failed_created_24h !== undefined && (
+                <div className="space-y-1 rounded-2xl border p-3.5 text-xs">
+                  <h3>{t("tg_app.ops_svc_outbox")}</h3>
+                  <p>
+                    {t("tg_app.ops_outbox_age", {
+                      pending: status.outbox_pending,
+                      recent: status.outbox_failed_created_24h,
+                      older:
+                        (status.outbox_failed ?? 0) -
+                        status.outbox_failed_created_24h,
+                    })}
+                  </p>
+                </div>
+              )}
               {/* Core Services Health */}
               {services.length > 0 && (
                 <div className="rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-3.5">
@@ -1332,22 +1608,10 @@ export function TgOpsView({ hasMailboxes, onBindMailbox }: TgOpsViewProps) {
               )}
             </>
           )}
-
-          {status.checked_at && (
-            <div className="flex items-center justify-center gap-1 text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-              <Clock className="h-3 w-3" />
-              <span>
-                {t("tg_app.ops_checked_at", {
-                  time: formatH23Time(status.checked_at),
-                  defaultValue: `更新于 ${formatH23Time(status.checked_at)}`,
-                })}
-              </span>
-            </div>
-          )}
         </>
       ) : null}
 
-      {!hasMailboxes && (
+      {status && !hasMailboxes && (
         <div className="rounded-2xl border border-dashed border-border/80 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-4">
           <div className="text-sm font-medium">
             {t("tg_app.ops_panel_only_title", {

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { confirmTelegramAction, hapticSelection } from "./telegram-sdk";
+import { hasScope } from "./tg-app-api";
 import type { TgMailboxBinding, TgMailboxPreferences } from "./tg-app-api";
 import type { TgAppPrefs } from "./tg-app-prefs";
 import { formatFileSize } from "./tg-app-utils";
@@ -268,69 +269,87 @@ export function TgSettingsView({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-medium">
-                      {t("tg_app.remote_images_auto_toggle", {
-                        defaultValue: "默认自动加载远程图片",
-                      })}
+                {hasScope(b, "mail:write") ? (
+                  <>
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <div>
+                        <div className="font-medium">
+                          {t("tg_app.remote_images_auto_toggle", {
+                            defaultValue: "默认自动加载远程图片",
+                          })}
+                        </div>
+                        <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                          {t("tg_app.remote_images_auto_hint", {
+                            defaultValue:
+                              "与 Webmail 双向同步，经服务端代理加载以隐藏 IP",
+                          })}
+                        </div>
+                      </div>
+                      <Switch
+                        aria-label={t("tg_app.remote_images_auto_toggle", {
+                          defaultValue: "默认自动加载远程图片",
+                        })}
+                        checked={Boolean(mbPrefs?.allow_all_remote_images)}
+                        onCheckedChange={(checked) => {
+                          hapticSelection();
+                          void onUpdateMailboxPrefs(b.mailbox_id, {
+                            allow_all_remote_images: checked,
+                          });
+                        }}
+                      />
                     </div>
-                    <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                      {t("tg_app.remote_images_auto_hint", {
-                        defaultValue:
-                          "与 Webmail 双向同步，经服务端代理加载以隐藏 IP",
-                      })}
-                    </div>
-                  </div>
-                  <Switch
-                    aria-label={t("tg_app.remote_images_auto_toggle", {
-                      defaultValue: "默认自动加载远程图片",
-                    })}
-                    checked={Boolean(mbPrefs?.allow_all_remote_images)}
-                    onCheckedChange={(checked) => {
-                      hapticSelection();
-                      void onUpdateMailboxPrefs(b.mailbox_id, {
-                        allow_all_remote_images: checked,
-                      });
-                    }}
-                  />
-                </div>
 
-                {trustedSenders.length > 0 && (
-                  <div className="space-y-1.5 border-t border-border/40 pt-2.5">
-                    <div className="text-[11px] font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                      {t("tg_app.trusted_senders", {
-                        defaultValue: "已信任自动加载图片的发件人",
-                      })}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {trustedSenders.map((addr) => (
-                        <span
-                          key={addr}
-                          className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-[11px]"
-                        >
-                          <span className="max-w-[200px] truncate">{addr}</span>
-                          <button
-                            type="button"
-                            aria-label={t("tg_app.remove_trusted_sender", {
-                              defaultValue: "移除信任发件人",
-                            })}
-                            onClick={() => {
-                              hapticSelection();
-                              void onUpdateMailboxPrefs(b.mailbox_id, {
-                                remove_trusted_sender: addr,
-                              });
-                            }}
-                            className="text-muted-foreground hover:text-destructive"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
+                    {trustedSenders.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border/40 pt-2.5">
+                        <div className="text-[11px] font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
+                          {t("tg_app.trusted_senders", {
+                            defaultValue: "已信任自动加载图片的发件人",
+                          })}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {trustedSenders.map((addr) => (
+                            <span
+                              key={addr}
+                              className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-[11px]"
+                            >
+                              <span className="max-w-[200px] truncate">
+                                {addr}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={t("tg_app.remove_trusted_sender", {
+                                  defaultValue: "移除信任发件人",
+                                })}
+                                onClick={() => {
+                                  hapticSelection();
+                                  void onUpdateMailboxPrefs(b.mailbox_id, {
+                                    remove_trusted_sender: addr,
+                                  });
+                                }}
+                                className="text-muted-foreground hover:text-destructive"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="rounded-lg bg-muted p-3 text-xs">
+                    <div>{t("tg_app.mini_authorize_hint")}</div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="mt-2"
+                      onClick={onAddMailbox}
+                    >
+                      {t("tg_app.mini_authorize")}
+                    </Button>
                   </div>
                 )}
-
                 <div className="space-y-2 border-t border-border/40 pt-2.5">
                   <div className="text-xs font-medium">
                     {t("tg_app.filter_rules", { defaultValue: "推送过滤规则" })}
@@ -411,10 +430,14 @@ export function TgSettingsView({
             </div>
           </div>
           <Switch
+            disabled={!bindings.some((b) => hasScope(b, "mail:write"))}
             aria-label={t("tg_app.pref_auto_mark_read", {
               defaultValue: "打开邮件自动标为已读",
             })}
-            checked={appPrefs.autoMarkRead}
+            checked={
+              bindings.some((b) => hasScope(b, "mail:write")) &&
+              appPrefs.autoMarkRead
+            }
             onCheckedChange={(checked) => {
               hapticSelection();
               onUpdateAppPrefs({ autoMarkRead: checked });
@@ -452,25 +475,31 @@ export function TgSettingsView({
             {t("tg_app.pref_left_swipe", { defaultValue: "列表左滑手势" })}
           </div>
           <div className="inline-flex rounded-xl border border-border/60 p-0.5">
-            {(["archive", "delete"] as const).map((act) => (
-              <button
-                key={act}
-                type="button"
-                onClick={() => {
-                  hapticSelection();
-                  onUpdateAppPrefs({ leftSwipeAction: act });
-                }}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                  appPrefs.leftSwipeAction === act
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground"
-                }`}
-              >
-                {act === "archive"
-                  ? t("tg_app.archive", { defaultValue: "归档" })
-                  : t("tg_app.delete", { defaultValue: "删除" })}
-              </button>
-            ))}
+            {(["archive", "delete"] as const)
+              .filter(
+                (act) =>
+                  act === "archive" ||
+                  bindings.some((b) => hasScope(b, "mail:delete")),
+              )
+              .map((act) => (
+                <button
+                  key={act}
+                  type="button"
+                  onClick={() => {
+                    hapticSelection();
+                    onUpdateAppPrefs({ leftSwipeAction: act });
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    appPrefs.leftSwipeAction === act
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  {act === "archive"
+                    ? t("tg_app.archive", { defaultValue: "归档" })
+                    : t("tg_app.delete", { defaultValue: "删除" })}
+                </button>
+              ))}
           </div>
         </div>
 

@@ -51,6 +51,12 @@ export interface TgMessageDetailViewProps {
   lightPaperInDark?: boolean;
   imagesLoaded: boolean;
   hideBackButton?: boolean;
+  canWrite?: boolean;
+  canDelete?: boolean;
+  canSummarize?: boolean;
+  canReply?: boolean;
+  onEditDraft?: () => void;
+  onRequestWrite?: () => void;
   canArchive?: boolean;
   canSpam?: boolean;
   isDraft?: boolean;
@@ -78,6 +84,12 @@ export function TgMessageDetailView({
   lightPaperInDark = true,
   imagesLoaded,
   hideBackButton = false,
+  canWrite = false,
+  canDelete = false,
+  canSummarize = false,
+  canReply = false,
+  onEditDraft,
+  onRequestWrite,
   canArchive = true,
   canSpam = true,
   isDraft = false,
@@ -101,8 +113,38 @@ export function TgMessageDetailView({
   const [downloadingPart, setDownloadingPart] = useState<string | null>(null);
   const [iframeHeight, setIframeHeight] = useState(IFRAME_MIN_HEIGHT);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const sandboxed = isSandboxedMiniApp();
+  const [plain, setPlain] = useState(false);
+  const reader = useMemo(() => {
+    if (!sandboxed || !detail?.html) return { text: "", links: [] };
+    // Parse into inert template contents. Only expose signed host confirmation URLs.
+    const template = document.createElement("template");
+    template.innerHTML = detail.html;
+    const doc = template.content;
+    doc
+      .querySelectorAll("style,script,head,noscript")
+      .forEach((el) => el.remove());
+    doc
+      .querySelectorAll("br,div,p,tr,li,h1,h2,h3,h4,h5,h6")
+      .forEach((el) => el.after("\n"));
+    const links = new Map<string, string>();
+    for (const link of doc.querySelectorAll("a[href]")) {
+      const raw = link.getAttribute("href") ?? "";
+      if (!raw.startsWith("/api/v1/mailbox/links/confirm?t=")) continue;
+      const href = new URL(raw, window.location.href).href;
+      links.set(
+        href,
+        link.textContent?.trim().slice(0, 120) || String(links.size + 1),
+      );
+    }
+    return {
+      text: doc.textContent?.replace(/\n{3,}/g, "\n\n").trim() ?? "",
+      links: [...links],
+    };
+  }, [sandboxed, detail?.html]);
 
   useEffect(() => {
+    setPlain(false);
     setHeaderExpanded(false);
     setMovePickerOpen(false);
   }, [detail?.uid, detail?.mailbox_id]);
@@ -163,7 +205,7 @@ export function TgMessageDetailView({
   }, []);
 
   useEffect(() => {
-    if (!srcDoc) return;
+    if (!srcDoc || sandboxed) return;
     setIframeHeight(IFRAME_MIN_HEIGHT);
     const frame = iframeRef.current;
     if (!frame) return;
@@ -244,7 +286,7 @@ export function TgMessageDetailView({
         window.clearTimeout(id);
       }
     };
-  }, [srcDoc, measureIframe]);
+  }, [srcDoc, measureIframe, sandboxed]);
 
   const handleDownload = async (partId: string, filename: string) => {
     if (!detail || !partId) return;
@@ -256,6 +298,7 @@ export function TgMessageDetailView({
         detail.uid,
         detail.folder,
         partId,
+        detail.uid_validity,
       );
       openTelegramDownload(link.url, filename);
     } catch (err: unknown) {
@@ -306,7 +349,7 @@ export function TgMessageDetailView({
           </span>
         )}
 
-        {detail && (
+        {detail && canWrite && (
           <div className="flex items-center gap-1">
             <Button
               type="button"
@@ -346,17 +389,19 @@ export function TgMessageDetailView({
                 <Archive className="h-4 w-4" />
               </Button>
             )}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={actionBusy}
-              className="h-8 w-8 rounded-lg p-0 text-destructive"
-              aria-label={t("tg_app.delete", { defaultValue: "删除" })}
-              onClick={() => void handleDelete()}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
+            {canDelete && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={actionBusy}
+                className="h-8 w-8 rounded-lg p-0 text-destructive"
+                aria-label={t("tg_app.delete", { defaultValue: "删除" })}
+                onClick={() => void handleDelete()}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -465,39 +510,54 @@ export function TgMessageDetailView({
 
             {/* Secondary action pills */}
             <div className="flex flex-wrap gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={summaryLoading}
-                className="h-8 rounded-full px-3 text-xs"
-                onClick={onSummarize}
-              >
-                <Sparkles className="mr-1 h-3.5 w-3.5" />
-                {summaryLoading
-                  ? t("tg_app.summarizing", { defaultValue: "生成中..." })
-                  : t("tg_app.ai_summary", { defaultValue: "AI 摘要" })}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={actionBusy}
-                className="h-8 rounded-full px-3 text-xs"
-                onClick={() => void onAction(detail.unread ? "read" : "unread")}
-              >
-                {detail.unread ? (
-                  <>
-                    <MailOpen className="mr-1 h-3.5 w-3.5" />
-                    {t("tg_app.mark_read", { defaultValue: "标为已读" })}
-                  </>
-                ) : (
-                  <>
-                    <Mail className="mr-1 h-3.5 w-3.5" />
-                    {t("tg_app.mark_unread", { defaultValue: "标为未读" })}
-                  </>
-                )}
-              </Button>
+              {canSummarize && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={summaryLoading}
+                  className="h-8 rounded-full px-3 text-xs"
+                  onClick={onSummarize}
+                >
+                  <Sparkles className="mr-1 h-3.5 w-3.5" />
+                  {summaryLoading
+                    ? t("tg_app.summarizing", { defaultValue: "生成中..." })
+                    : t("tg_app.ai_summary", { defaultValue: "AI 摘要" })}
+                </Button>
+              )}
+              {canWrite && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={actionBusy}
+                  className="h-8 rounded-full px-3 text-xs"
+                  onClick={() =>
+                    void onAction(detail.unread ? "read" : "unread")
+                  }
+                >
+                  {detail.unread ? (
+                    <>
+                      <MailOpen className="mr-1 h-3.5 w-3.5" />
+                      {t("tg_app.mark_read", { defaultValue: "标为已读" })}
+                    </>
+                  ) : (
+                    <>
+                      <Mail className="mr-1 h-3.5 w-3.5" />
+                      {t("tg_app.mark_unread", { defaultValue: "标为未读" })}
+                    </>
+                  )}
+                </Button>
+              )}
+              {!canWrite && onRequestWrite && (
+                <button
+                  type="button"
+                  className="rounded-lg border px-2 py-2 text-xs text-primary"
+                  onClick={onRequestWrite}
+                >
+                  {t("tg_app.mini_authorize")}
+                </button>
+              )}
               {canSpam && (
                 <Button
                   type="button"
@@ -599,7 +659,40 @@ export function TgMessageDetailView({
           </div>
 
           {/* Email body */}
-          {detail.html ? (
+          {sandboxed && detail.html && (
+            <div className="space-y-2 px-4 py-1 text-xs">
+              {(reader.text || detail.text) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPlain((v) => !v)}
+                >
+                  {t(plain ? "tg_app.mini_html" : "tg_app.mini_plain")}
+                </Button>
+              )}
+              {reader.links.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer text-primary py-1">
+                    {t("tg_app.mini_links", { count: reader.links.length })}
+                  </summary>
+                  <p className="my-2">{t("tg_app.mini_copy_link")}</p>
+                  {reader.links.map(([href, label]) => (
+                    <label key={href} className="block break-words py-1">
+                      {label}
+                      <input
+                        className="block w-full select-all bg-transparent text-primary"
+                        readOnly
+                        value={href}
+                        onFocus={(e) => e.currentTarget.select()}
+                      />
+                    </label>
+                  ))}
+                </details>
+              )}
+            </div>
+          )}
+          {detail.html && !plain ? (
             <div className="border-y border-border/50">
               <iframe
                 ref={iframeRef}
@@ -607,7 +700,7 @@ export function TgMessageDetailView({
                 sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
                 srcDoc={srcDoc}
                 style={{
-                  height: `${iframeHeight}px`,
+                  height: sandboxed ? "max(420px,70dvh)" : `${iframeHeight}px`,
                   minHeight: `${IFRAME_MIN_HEIGHT}px`,
                 }}
                 className="block w-full border-0 bg-transparent"
@@ -615,7 +708,7 @@ export function TgMessageDetailView({
             </div>
           ) : (
             <div className="whitespace-pre-wrap break-words border-y border-border/50 px-4 py-3 text-sm leading-relaxed">
-              {detail.text || ""}
+              {reader.text || detail.text || ""}
             </div>
           )}
 
@@ -660,7 +753,7 @@ export function TgMessageDetailView({
       )}
 
       {/* Sticky reply/forward footer */}
-      {detail && !loading && (
+      {detail && !loading && (isDraft || canReply) && (
         <div
           style={{
             paddingBottom: `calc(0.5rem + ${TG_SAFE_BOTTOM})`,
@@ -669,6 +762,11 @@ export function TgMessageDetailView({
         >
           {isDraft ? (
             <div className="w-full space-y-1 text-xs leading-5">
+              {onEditDraft && (
+                <Button type="button" className="w-full" onClick={onEditDraft}>
+                  {t("tg_app.mini_edit", { defaultValue: "继续编辑草稿" })}
+                </Button>
+              )}
               <p>
                 {t("tg_app.draft_webmail", {
                   defaultValue:

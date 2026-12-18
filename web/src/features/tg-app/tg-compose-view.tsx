@@ -1,11 +1,4 @@
-import {
-  ChangeEvent,
-  FormEvent,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ChevronDown,
@@ -27,6 +20,10 @@ import {
 } from "./telegram-sdk";
 import {
   listTgContacts,
+  hasScope,
+  DraftRef,
+  TgOutgoing,
+  getTgDraft,
   enqueueTgMail,
   ChangedSubmissionError,
   queueFailureKey,
@@ -38,6 +35,8 @@ import {
   tgEffectiveBindingPolicy,
   tgPolicyAllows,
 } from "./tg-app-api";
+import { ApiRequestError } from "@/lib/api/client";
+import { useTgDraft } from "./use-tg-draft";
 import { formatFileSize } from "./tg-app-utils";
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -45,6 +44,7 @@ const MAX_TOTAL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
 
 export interface ComposeSeed {
+  draft?: DraftRef;
   mailboxId?: number;
   to?: string;
   cc?: string;
@@ -80,7 +80,13 @@ export interface TgComposeViewProps {
   /** Tenant-level content policy used when a binding sets none. */
   tenantPolicy?: TgContentPolicy | string;
   signatureByMailbox?: Record<number, string>;
-  seed: ComposeSeed | null;
+  seed: ComposeSeed;
+  active: boolean;
+  recent: boolean;
+  onClose: () => void;
+  onSwitch: (id: number) => void;
+  onReload: (seed: Omit<ComposeSeed, "nonce">) => void;
+  onBusy: (busy: boolean) => void;
   onQueueSend: (
     pending: PendingTgSend,
     row: QueuedMail,
@@ -105,8 +111,38 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-function draftKey(mailboxId: number): string {
-  return `urmail_tg_compose_draft_v1_${mailboxId}`;
+export function draftSeed(
+  mailboxId: number,
+  draft: DraftRef & TgOutgoing,
+): Omit<ComposeSeed, "nonce"> {
+  return {
+    mailboxId,
+    draft: {
+      uid: draft.uid,
+      uid_validity: draft.uid_validity,
+      draft_version: draft.draft_version,
+      folder: draft.folder,
+    },
+    to: (draft.to ?? []).join(", "),
+    cc: draft.cc?.join(", "),
+    bcc: draft.bcc?.join(", "),
+    subject: draft.subject,
+    body: draft.body,
+    inReplyTo: draft.in_reply_to,
+    references: draft.references,
+    skipSignature: true,
+    attachments: draft.attachments?.map((a) => ({
+      ...a,
+      size: atob(a.content_base64).length,
+    })),
+  };
+}
+
+function recipients(v: string) {
+  return v
+    .split(/[,\n;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 export function TgComposeView({
@@ -115,34 +151,45 @@ export function TgComposeView({
   tenantPolicy,
   signatureByMailbox,
   seed,
+  active,
+  recent,
+  onSwitch,
+  onClose,
+  onReload,
+  onBusy,
   onQueueSend,
 }: TgComposeViewProps) {
   const { t } = useTranslation();
   const sendingRef = useRef(false);
   const conflict = useRef<{ mailboxId: number; key: string } | null>(null);
 
-  const [mailboxId, setMailboxId] = useState<number>(
-    seed?.mailboxId || defaultMailboxId || bindings[0]?.mailbox_id || 0,
-  );
-  const [to, setTo] = useState("");
-  const [cc, setCc] = useState("");
-  const [bcc, setBcc] = useState("");
-  const [showCc, setShowCc] = useState(false);
-  const [showBcc, setShowBcc] = useState(false);
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [quotedText, setQuotedText] = useState("");
+  const mailboxId =
+    seed.mailboxId || defaultMailboxId || bindings[0]?.mailbox_id || 0;
+  const [to, setTo] = useState(seed.to ?? "");
+  const [cc, setCc] = useState(seed.cc ?? "");
+  const [bcc, setBcc] = useState(seed.bcc ?? "");
+  const [showCc, setShowCc] = useState(!!seed.cc);
+  const [showBcc, setShowBcc] = useState(!!seed.bcc);
+  const [subject, setSubject] = useState(seed.subject ?? "");
+  const [body, setBody] = useState(seed.body ?? "");
+  const { quotedText = "", inReplyTo = "", references = "" } = seed;
   const [showQuoted, setShowQuoted] = useState(false);
-  const [includeSignature, setIncludeSignature] = useState(true);
-  const [inReplyTo, setInReplyTo] = useState("");
-  const [references, setReferences] = useState("");
-  const [attachments, setAttachments] = useState<AttachedFile[]>([]);
+  const [includeSignature, setIncludeSignature] = useState(!seed.skipSignature);
+  const [attachments, setAttachments] = useState<AttachedFile[]>(
+    seed.attachments ?? [],
+  );
+  const [readingFiles, setReadingFiles] = useState(false);
+  const [reviewPrompt, setReviewPrompt] = useState(false);
+  const [recoveredReceipt, setRecoveredReceipt] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  const [closeRequested, setCloseRequested] = useState(false);
+  const [loadingDraft, setLoadingDraft] = useState(false);
   const [sending, setSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{
     kind: "ok" | "err";
     text: string;
   } | null>(null);
-  const [draftSavedHint, setDraftSavedHint] = useState(false);
 
   const signatureText = (signatureByMailbox?.[mailboxId] ?? "").trim();
 
@@ -151,80 +198,96 @@ export function TgComposeView({
   const [toFocused, setToFocused] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Apply reply/forward/draft/undo seed when changed.
-  useEffect(() => {
-    if (!seed) return;
-    if (seed.mailboxId) setMailboxId(seed.mailboxId);
-    setTo(seed.to ?? "");
-    setCc(seed.cc ?? "");
-    setBcc(seed.bcc ?? "");
-    setShowCc(Boolean(seed.cc));
-    setShowBcc(Boolean(seed.bcc));
-    setSubject(seed.subject ?? "");
-    setBody(seed.body ?? "");
-    setQuotedText(seed.quotedText ?? "");
-    setShowQuoted(false);
-    setIncludeSignature(!seed.skipSignature);
-    setInReplyTo(seed.inReplyTo ?? "");
-    setReferences(seed.references ?? "");
-    setAttachments(seed.attachments ?? []);
-    setStatusMsg(null);
-  }, [seed]);
-
-  // Restore draft from localStorage when opening blank compose.
-  useEffect(() => {
-    if (seed || !mailboxId) return;
+  const binding = bindings.find((b) => b.mailbox_id === mailboxId);
+  const linkId = useRef(binding?.id).current;
+  const canSend =
+    linkId === binding?.id &&
+    hasScope(binding, "mail:send") &&
+    tgPolicyAllows(
+      tgEffectiveBindingPolicy(binding?.content_policy, tenantPolicy),
+      "send",
+    );
+  const content = useMemo(
+    () =>
+      attachments.map(({ filename, content_type, content_base64 }) => ({
+        filename,
+        content_type,
+        content_base64,
+      })),
+    [attachments],
+  );
+  const payload = useMemo<TgOutgoing>(() => {
+    const ccList = recipients(cc),
+      bccList = recipients(bcc);
+    const appendSig =
+      includeSignature && signatureText && !body.includes(signatureText);
+    const signed = appendSig
+      ? [body, "-- \n" + signatureText].filter(Boolean).join("\n\n")
+      : body;
+    return {
+      to: recipients(to),
+      cc: ccList.length ? ccList : undefined,
+      bcc: bccList.length ? bccList : undefined,
+      subject,
+      body: [signed, quotedText].filter(Boolean).join("\n\n"),
+      in_reply_to: inReplyTo || undefined,
+      references: references || undefined,
+      attachments: content.length ? content : undefined,
+    };
+  }, [
+    to,
+    cc,
+    bcc,
+    subject,
+    body,
+    includeSignature,
+    signatureText,
+    quotedText,
+    inReplyTo,
+    references,
+    content,
+  ]);
+  const hasInput = !!(
+    to ||
+    cc ||
+    bcc ||
+    subject ||
+    body ||
+    attachments.length ||
+    quotedText
+  );
+  const draft = useTgDraft(
+    mailboxId,
+    seed.draft,
+    payload,
+    hasInput,
+    canSend && hasScope(binding, "mail:read"),
+    sending || readingFiles || unknown || recoveredReceipt,
+    linkId,
+  );
+  const reloadLatest = async () => {
+    if (!draft.version.current || loadingDraft) return;
+    setLoadingDraft(true);
     try {
-      const raw = window.localStorage.getItem(draftKey(mailboxId));
-      if (!raw) return;
-      const saved = JSON.parse(raw) as {
-        to?: string;
-        cc?: string;
-        bcc?: string;
-        subject?: string;
-        body?: string;
-      };
-      if (saved.to || saved.cc || saved.bcc || saved.subject || saved.body) {
-        setTo(saved.to ?? "");
-        setCc(saved.cc ?? "");
-        setBcc(saved.bcc ?? "");
-        if (saved.cc) setShowCc(true);
-        if (saved.bcc) setShowBcc(true);
-        setSubject(saved.subject ?? "");
-        setBody(saved.body ?? "");
-      }
+      const result = await getTgDraft(
+        mailboxId,
+        draft.version.current,
+        true,
+        linkId,
+      );
+      onReload(draftSeed(mailboxId, result));
     } catch {
-      // ignore corrupted draft
+      setStatusMsg({ kind: "err", text: t("tg_app.mini_use_web") });
+    } finally {
+      setLoadingDraft(false);
     }
-  }, [mailboxId, seed]);
-
-  // Auto-save draft to localStorage.
-  useEffect(() => {
-    if (!mailboxId) return;
-    const timer = window.setTimeout(() => {
-      try {
-        if (
-          !to.trim() &&
-          !cc.trim() &&
-          !bcc.trim() &&
-          !subject.trim() &&
-          !body.trim()
-        ) {
-          window.localStorage.removeItem(draftKey(mailboxId));
-          setDraftSavedHint(false);
-          return;
-        }
-        window.localStorage.setItem(
-          draftKey(mailboxId),
-          JSON.stringify({ to, cc, bcc, subject, body }),
-        );
-        setDraftSavedHint(true);
-      } catch {
-        // storage quota full
-      }
-    }, 500);
-    return () => window.clearTimeout(timer);
-  }, [mailboxId, to, cc, bcc, subject, body]);
+  };
+  const disabled =
+    sending ||
+    readingFiles ||
+    loadingDraft ||
+    draft.status === "conflict" ||
+    (reviewPrompt && !reviewed);
 
   // Load recent contacts for selected mailbox.
   useEffect(() => {
@@ -280,6 +343,7 @@ export function TgComposeView({
     e.target.value = "";
     if (files.length === 0) return;
 
+    setReadingFiles(true);
     let currentTotal = attachments.reduce((acc, a) => acc + a.size, 0);
     const next = [...attachments];
     for (const file of files) {
@@ -292,6 +356,10 @@ export function TgComposeView({
           }),
         });
         break;
+      }
+      if (!file.size) {
+        setStatusMsg({ kind: "err", text: t("tg_app.mini_file_error") });
+        continue;
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
         setStatusMsg({
@@ -322,25 +390,16 @@ export function TgComposeView({
         });
         currentTotal += file.size;
       } catch {
-        // skip unreadable file
+        setStatusMsg({ kind: "err", text: t("tg_app.mini_file_error") });
       }
     }
     setAttachments(next);
+    setReadingFiles(false);
   };
 
-  const submitSend = async (e?: FormEvent) => {
-    e?.preventDefault();
-    if (!mailboxId || sendingRef.current) return;
-    // Enforce the content policy of the mailbox actually being sent from
-    // (binding policy, falling back to the tenant policy) — not the active
-    // binding's policy (F-2d3d760efb).
-    const composeBinding = bindings.find((b) => b.mailbox_id === mailboxId);
-    if (
-      !tgPolicyAllows(
-        tgEffectiveBindingPolicy(composeBinding?.content_policy, tenantPolicy),
-        "send",
-      )
-    ) {
+  const submitSend = async () => {
+    if (!mailboxId || sendingRef.current || disabled || !active) return;
+    if (!canSend) {
       setStatusMsg({
         kind: "err",
         text: t("tg_app.send_disabled", {
@@ -349,39 +408,14 @@ export function TgComposeView({
       });
       return;
     }
-    const toList = to
-      .split(/[,\n;]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const ccList = cc
-      .split(/[,\n;]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const bccList = bcc
-      .split(/[,\n;]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (toList.length === 0) {
+    if (payload.to.length === 0) {
       setStatusMsg({
         kind: "err",
         text: t("tg_app.to_required", { defaultValue: "请填写至少一个收件人" }),
       });
       return;
     }
-    let bodyWithSig = body.trim();
-    if (
-      includeSignature &&
-      signatureText &&
-      !bodyWithSig.includes(signatureText)
-    ) {
-      bodyWithSig = bodyWithSig
-        ? `${bodyWithSig}\n\n-- \n${signatureText}`
-        : `-- \n${signatureText}`;
-    }
-    const combinedBody = quotedText.trim()
-      ? `${bodyWithSig}\n\n${quotedText.trim()}`
-      : bodyWithSig;
-    if (!combinedBody) {
+    if (!payload.body.trim()) {
       setStatusMsg({
         kind: "err",
         text: t("tg_app.body_required", { defaultValue: "请输入邮件正文" }),
@@ -389,24 +423,14 @@ export function TgComposeView({
       return;
     }
 
-    const payload = {
-      to: toList,
-      cc: ccList.length > 0 ? ccList : undefined,
-      bcc: bccList.length > 0 ? bccList : undefined,
-      subject: subject.trim(),
-      body: combinedBody,
-      in_reply_to: inReplyTo || undefined,
-      references: references || undefined,
-      attachments:
-        attachments.length > 0
-          ? attachments.map(({ filename, content_type, content_base64 }) => ({
-              filename,
-              content_type,
-              content_base64,
-            }))
-          : undefined,
-    };
-
+    if ((recent || recoveredReceipt) && !reviewed && !unknown) {
+      setReviewPrompt(true);
+      setStatusMsg({ kind: "err", text: t("tg_app.mini_recent") });
+      return;
+    }
+    onBusy(true);
+    let started = false;
+    let preparing = false;
     sendingRef.current = true;
     setSending(true);
     setStatusMsg(null);
@@ -442,9 +466,21 @@ export function TgComposeView({
         mailboxId,
         payload,
         previousKey,
+        async () => {
+          preparing = true;
+          const ref = recoveredReceipt ? undefined : await draft.beforeSend();
+          restoreSeed.draft = ref;
+          started = true;
+          return ref;
+        },
+        linkId,
       );
       conflict.current = null;
+      setUnknown(false);
       if (recovered) {
+        setRecoveredReceipt(true);
+        setReviewPrompt(true);
+        setReviewed(false);
         onQueueSend({ mailboxId, payload, restoreSeed }, row, true);
         setStatusMsg({
           kind: "err",
@@ -455,20 +491,30 @@ export function TgComposeView({
         return;
       }
       hapticSuccess();
-      try {
-        window.localStorage.removeItem(draftKey(mailboxId));
-      } catch {
-        /* sandbox */
-      }
       onQueueSend({ mailboxId, payload, restoreSeed }, row, false);
     } catch (error) {
       hapticError();
+      if (error instanceof ApiRequestError && error.code === "DRAFT_CHANGED") {
+        setUnknown(false);
+        draft.conflict();
+        return;
+      }
+      if (!started && preparing) return;
+      if (
+        error instanceof Error &&
+        error.message === "SUBMISSION_IN_PROGRESS"
+      ) {
+        setStatusMsg({ kind: "err", text: t("tg_app.mini_sending_other") });
+        return;
+      }
       const reason = queueFailureKey(error);
       if (reason) {
+        setUnknown(true);
         setStatusMsg({ kind: "err", text: t(reason) });
         return;
       }
       if (error instanceof ChangedSubmissionError) {
+        setUnknown(true);
         conflict.current = { mailboxId, key: error.key };
         setStatusMsg({
           kind: "err",
@@ -479,18 +525,28 @@ export function TgComposeView({
         });
         return;
       }
+      if (
+        started &&
+        !(error instanceof RangeError) &&
+        !(
+          error instanceof ApiRequestError &&
+          [400, 403, 413, 422].includes(error.status)
+        )
+      )
+        setUnknown(true);
       setStatusMsg({
         kind: "err",
         text:
           error instanceof RangeError
             ? t("tg_app.queue_too_large", {
-                defaultValue: "邮件内容过长，请缩短正文后重试。草稿已保留。",
+                defaultValue: "邮件内容过长，请缩短正文后重试。",
               })
             : t("tg_app.queue_unconfirmed", {
-                defaultValue: "未确认入队，草稿已保留。重试时将先核对原提交。",
+                defaultValue: "未确认入队。请勿关闭，重试时将先核对原提交。",
               }),
       });
     } finally {
+      onBusy(false);
       sendingRef.current = false;
       setSending(false);
     }
@@ -503,10 +559,10 @@ export function TgComposeView({
   useEffect(() => {
     const wa = getTelegramWebApp();
     const mb = wa?.MainButton;
-    if (!mb) return;
+    if (!mb || !active) return;
     const onClick = () => void sendRef.current();
     mb.setText(t("tg_app.send_btn", { defaultValue: "发送邮件" }));
-    if (sending) {
+    if (disabled) {
       mb.showProgress?.(false);
       mb.disable?.();
     } else {
@@ -520,35 +576,24 @@ export function TgComposeView({
       mb.hideProgress?.();
       mb.hide();
     };
-  }, [sending, t]);
-
-  const clearDraft = () => {
-    setTo("");
-    setCc("");
-    setBcc("");
-    setSubject("");
-    setBody("");
-    setQuotedText("");
-    setInReplyTo("");
-    setReferences("");
-    setAttachments([]);
-    setDraftSavedHint(false);
-    setStatusMsg(null);
-    if (mailboxId) {
-      try {
-        window.localStorage.removeItem(draftKey(mailboxId));
-      } catch {
-        // ignore
-      }
-    }
-  };
+  }, [disabled, active, t]);
 
   const hasNativeMainButton = Boolean(getTelegramWebApp()?.MainButton);
 
   return (
-    <form
-      onSubmit={submitSend}
-      inert={sending}
+    <div
+      role="form"
+      onKeyDown={(e) => {
+        if (
+          e.key === "Enter" &&
+          !e.nativeEvent.isComposing &&
+          (e.ctrlKey || e.metaKey)
+        ) {
+          e.preventDefault();
+          void submitSend();
+        }
+      }}
+      inert={sending || loadingDraft}
       className={`space-y-3 p-3 ${hasNativeMainButton ? "pb-6" : "pb-24"}`}
     >
       <div className="flex items-center justify-between">
@@ -556,7 +601,7 @@ export function TgComposeView({
           <h2 className="text-sm font-semibold">
             {t("tg_app.compose_title", { defaultValue: "撰写邮件" })}
           </h2>
-          {draftSavedHint && (
+          {draft.status === "saved" && !unknown && !recoveredReceipt && (
             <span className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
               {t("tg_app.draft_saved", { defaultValue: "草稿已自动保存" })}
             </span>
@@ -568,14 +613,78 @@ export function TgComposeView({
             variant="ghost"
             size="sm"
             className="h-7 rounded-lg px-2 text-xs text-muted-foreground"
-            onClick={clearDraft}
+            disabled={readingFiles || draft.status === "saving"}
+            onClick={() => {
+              if (
+                !hasInput ||
+                (!unknown && !recoveredReceipt && draft.status === "saved")
+              )
+                onClose();
+              else setCloseRequested(true);
+            }}
           >
             <Trash2 className="mr-1 h-3.5 w-3.5" />
-            {t("tg_app.discard_draft", { defaultValue: "清空" })}
+            {t("tg_app.mini_close")}
           </Button>
         )}
       </div>
 
+      {closeRequested && (
+        <div className="space-y-2 rounded-lg border p-3 text-sm" role="alert">
+          <p>{t("tg_app.mini_discard")}</p>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setCloseRequested(false)}
+          >
+            {t("tg_app.mini_keep")}
+          </Button>
+          <Button type="button" variant="ghost" onClick={onClose}>
+            {t("tg_app.mini_confirm_close")}
+          </Button>
+        </div>
+      )}
+      {hasInput &&
+        !unknown &&
+        !recoveredReceipt &&
+        draft.status !== "empty" &&
+        draft.status !== "saved" && (
+          <div
+            role="status"
+            className="space-y-2 rounded-lg bg-muted px-3 py-2 text-xs leading-5"
+          >
+            <p>{t("tg_app.mini_draft_" + draft.status)}</p>
+            {draft.status === "error" && (
+              <Button type="button" size="sm" onClick={draft.retry}>
+                {t("tg_app.mini_retry")}
+              </Button>
+            )}
+            {draft.status === "conflict" && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setUnknown(false);
+                    draft.saveCopy();
+                  }}
+                >
+                  {t("tg_app.mini_save_copy")}
+                </Button>
+                {draft.version.current && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void reloadLatest()}
+                  >
+                    {t("tg_app.mini_latest")}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       <div className="space-y-2.5 rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-3.5">
         {bindings.length > 1 && (
           <div className="flex items-center gap-2 border-b border-border/50 pb-2">
@@ -584,7 +693,7 @@ export function TgComposeView({
             </span>
             <select
               value={mailboxId}
-              onChange={(e) => setMailboxId(Number(e.target.value))}
+              onChange={(e) => onSwitch(Number(e.target.value))}
               className="h-8 flex-1 bg-transparent text-xs font-medium outline-none"
             >
               {bindings.map((b) => (
@@ -780,6 +889,7 @@ export function TgComposeView({
           variant="outline"
           size="sm"
           className="h-9 rounded-xl text-xs"
+          disabled={readingFiles}
           onClick={() => fileInputRef.current?.click()}
         >
           <Paperclip className="mr-1.5 h-3.5 w-3.5" />
@@ -799,6 +909,7 @@ export function TgComposeView({
                 </span>
                 <button
                   type="button"
+                  disabled={readingFiles}
                   aria-label={t("tg_app.remove_attachment", {
                     defaultValue: "移除附件",
                   })}
@@ -827,10 +938,21 @@ export function TgComposeView({
         </div>
       )}
 
+      {reviewPrompt && (
+        <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
+          <input
+            type="checkbox"
+            checked={reviewed}
+            onChange={(e) => setReviewed(e.target.checked)}
+          />
+          {t("tg_app.mini_verified")}
+        </label>
+      )}
       {!hasNativeMainButton && (
         <Button
-          type="submit"
-          disabled={sending}
+          type="button"
+          onClick={() => void submitSend()}
+          disabled={disabled}
           className="h-11 w-full rounded-xl font-medium"
           style={{
             backgroundColor:
@@ -842,9 +964,11 @@ export function TgComposeView({
           <Send className="mr-1.5 h-4 w-4" />
           {sending
             ? t("tg_app.sending", { defaultValue: "发送中..." })
-            : t("tg_app.send_btn", { defaultValue: "发送邮件" })}
+            : reviewPrompt && !unknown
+              ? t("tg_app.mini_send_new")
+              : t("tg_app.send_btn", { defaultValue: "发送邮件" })}
         </Button>
       )}
-    </form>
+    </div>
   );
 }

@@ -164,7 +164,7 @@ func (p *WASMPlugin) OnConfigChanged(ctx context.Context, rawConfig []byte) erro
 		}
 	}
 	if err := p.backend.SaveCachedConfig(ctx, cfg); err != nil {
-		p.platform.Log("warn", "failed to cache plugin config in KV", map[string]any{"error": err.Error()})
+		return fmt.Errorf("cache plugin config: %w", err)
 	}
 	p.applyPluginConfig(cfg)
 	return nil

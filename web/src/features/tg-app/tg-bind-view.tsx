@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, CheckCircle2, Mail, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,8 @@ export function extractBindToken(raw: string): string {
   if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
     try {
       const u = new URL(trimmed);
-      const start = u.searchParams.get("start") ?? u.searchParams.get("bind_token") ?? "";
+      const start =
+        u.searchParams.get("start") ?? u.searchParams.get("bind_token") ?? "";
       if (start) {
         return start.replace(/^bind_/, "").trim();
       }
@@ -81,8 +82,7 @@ export function TgBindView({
     };
   }, [initialBindToken, errorMessage]);
 
-  const submitPreview = async (e?: FormEvent) => {
-    e?.preventDefault();
+  const submitPreview = async () => {
     const tok = extractBindToken(bindInput);
     if (busy || !tok) return;
     setBusy(true);
@@ -188,8 +188,12 @@ export function TgBindView({
         <div className="rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-4 shadow-sm">
           <h2 className="text-base font-semibold">
             {hasExistingBindings
-              ? t("tg_app.bind_additional_title", { defaultValue: "绑定更多邮箱" })
-              : t("tg_app.bind_token_title", { defaultValue: "使用绑定码绑定邮箱" })}
+              ? t("tg_app.bind_additional_title", {
+                  defaultValue: "绑定更多邮箱",
+                })
+              : t("tg_app.bind_token_title", {
+                  defaultValue: "使用绑定码绑定邮箱",
+                })}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
             {t("tg_app.bind_token_desc", {
@@ -198,10 +202,12 @@ export function TgBindView({
             })}
           </p>
 
-          <form onSubmit={submitPreview} className="mt-4 space-y-3">
+          <div className="mt-4 space-y-3">
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                {t("tg_app.bind_token_label", { defaultValue: "绑定码或绑定链接" })}
+                {t("tg_app.bind_token_label", {
+                  defaultValue: "绑定码或绑定链接",
+                })}
               </label>
               <Input
                 type="text"
@@ -209,6 +215,10 @@ export function TgBindView({
                 autoCapitalize="none"
                 autoCorrect="off"
                 value={bindInput}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                    void submitPreview();
+                }}
                 onChange={(e) => setBindInput(e.target.value)}
                 placeholder={t("tg_app.bind_token_placeholder", {
                   defaultValue: "粘贴绑定码、/bind ... 或 https://t.me/...",
@@ -225,7 +235,8 @@ export function TgBindView({
             )}
 
             <Button
-              type="submit"
+              type="button"
+              onClick={() => void submitPreview()}
               disabled={busy || !extractBindToken(bindInput)}
               className="h-11 w-full rounded-xl font-medium"
               style={{
@@ -241,7 +252,7 @@ export function TgBindView({
                     defaultValue: "下一步：预览并确认",
                   })}
             </Button>
-          </form>
+          </div>
 
           <div className="mt-4 flex items-start gap-2 rounded-xl bg-[var(--tg-theme-secondary-bg-color,hsl(var(--muted)/0.5))] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
