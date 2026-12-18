@@ -428,7 +428,7 @@ type telegramMailboxPrefsStore interface {
 func (b *Bot) mailboxNotificationPrefs(ctx context.Context, binding MailboxBinding) (TelegramMailboxPrefs, error) {
 	prefs := defaultTelegramMailboxPrefs()
 	prefs.NotifyNewMail = binding.NotifyEnabled
-	prefs.IncludeAISummary = binding.AutoSummaryOnMatch
+	prefs.IncludeAISummary = autoSummaryEnabled(summaryInherit, binding.summaryMode())
 	store, ok := b.backend.(telegramMailboxPrefsStore)
 	if !ok || binding.MailboxID <= 0 {
 		return prefs, nil
@@ -441,9 +441,7 @@ func (b *Bot) mailboxNotificationPrefs(ctx context.Context, binding MailboxBindi
 		return prefs, nil
 	}
 	saved.NotifyNewMail = saved.NotifyNewMail && binding.NotifyEnabled
-	if saved.InheritSummary {
-		saved.IncludeAISummary = binding.AutoSummaryOnMatch
-	}
+	saved.IncludeAISummary = autoSummaryEnabled(saved.summaryMode(), binding.summaryMode())
 	return saved, nil
 }
 

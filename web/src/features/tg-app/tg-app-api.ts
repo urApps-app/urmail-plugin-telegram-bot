@@ -79,6 +79,16 @@ export function validGeneration(value?: number): value is number {
   );
 }
 
+export type TgSummaryMode = "inherit" | "on" | "off";
+
+export interface TgBindingPatch {
+  notify_enabled?: boolean;
+  is_default?: boolean;
+  summary_mode?: TgSummaryMode;
+  auto_summary_on_match?: boolean;
+  filters?: { senders: string[]; folders: string[] };
+}
+
 export interface TgMailboxBinding {
   delegated_scopes?: string[];
   id: number;
@@ -90,7 +100,9 @@ export interface TgMailboxBinding {
   locale: string;
   is_default: boolean;
   notify_enabled: boolean;
-  auto_summary_on_match: boolean;
+  auto_summary_on_match?: boolean;
+  summary_mode?: TgSummaryMode;
+  workspace_summary_mode?: TgSummaryMode | "unknown";
   content_policy?: TgContentPolicy;
   filters?: {
     senders: string[];
@@ -529,15 +541,14 @@ export function confirmMailboxBind(payload: {
   });
 }
 
+export function getTgBindings() {
+  return tgFetch<{ bindings: TgMailboxBinding[] }>(`${TG_API_BASE}/me`);
+}
+
 export function updateTgBinding(
   mailboxId: number,
   linkId: number,
-  patch: {
-    notify_enabled?: boolean;
-    is_default?: boolean;
-    auto_summary_on_match?: boolean;
-    filters?: { senders: string[]; folders: string[] };
-  },
+  patch: TgBindingPatch,
 ): Promise<{ binding: TgMailboxBinding }> {
   return tgFetch(`${TG_API_BASE}/bindings/${mailboxId}?link_id=${linkId}`, {
     method: "PATCH",

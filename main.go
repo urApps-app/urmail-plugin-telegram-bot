@@ -86,8 +86,18 @@ func (sdkPlatform) KVPut(_ context.Context, key string, val []byte, ttlSeconds i
 	return nil
 }
 
+func (sdkPlatform) KVCompareAndPut(_ context.Context, key string, value []byte, expected string) (bool, error) {
+	return conditionalPut(key, value, expected, 0)
+}
+
 func (sdkPlatform) KVClaim(_ context.Context, key string, ttl int64) (bool, error) {
-	resp, err := plugingo.KVConditionalPut(plugingo.KVConditionalPutRequest{ConditionalKey: key, IfDigest: "absent", ValueB64: "MQ==", TTLSeconds: ttl})
+	return conditionalPut(key, []byte("1"), "absent", ttl)
+}
+
+func conditionalPut(key string, value []byte, expected string, ttl int64) (bool, error) {
+	resp, err := plugingo.KVConditionalPut(plugingo.KVConditionalPutRequest{
+		ConditionalKey: key, IfDigest: expected, ValueB64: base64.StdEncoding.EncodeToString(value), TTLSeconds: ttl,
+	})
 	if err != nil {
 		return false, err
 	}

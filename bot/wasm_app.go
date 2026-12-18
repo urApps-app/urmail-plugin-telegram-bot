@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -324,7 +325,7 @@ func (p *WASMPlugin) handleGetMailboxPreferences(ctx context.Context, req Plugin
 	if err != nil {
 		return jsonResp(500, map[string]string{"error": err.Error()})
 	}
-	return jsonResp(200, prefs)
+	return jsonResp(200, p.workspacePreferences(ctx, mailboxID, prefs))
 }
 
 func (p *WASMPlugin) handleMailboxStatus(ctx context.Context, req PluginHTTPRequest) PluginHTTPResponse {
@@ -465,11 +466,19 @@ func (p *WASMPlugin) handleMailboxPreferences(ctx context.Context, req PluginHTT
 	if err := decodeJSONBody(req.BodyB64, &patch); err != nil {
 		return jsonResp(400, map[string]string{"error": "invalid json"})
 	}
-	updated, err := p.backend.UpdateTelegramMailboxPrefs(ctx, mailboxID, patch)
-	if err != nil {
-		return jsonResp(500, map[string]string{"error": err.Error()})
+	if patch == nil {
+		return invalidMiniInput()
 	}
-	return jsonResp(200, map[string]any{"preferences": updated})
+	updated, err := p.backend.UpdateTelegramMailboxPrefs(ctx, mailboxID, patch)
+	switch {
+	case errors.Is(err, errInvalidPreferences):
+		return invalidMiniInput()
+	case errors.Is(err, errPreferenceConflict):
+		return jsonResp(409, map[string]string{"error": "PREFERENCES_CHANGED"})
+	case err != nil:
+		return jsonResp(503, map[string]string{"error": "PREFERENCES_UNAVAILABLE"})
+	}
+	return jsonResp(200, map[string]any{"settings": p.workspacePreferences(ctx, mailboxID, updated), "preferences": updated})
 }
 
 func constantTimeEqualStr(a, b string) bool {

@@ -256,8 +256,9 @@ type MailboxBinding struct {
 	NotifyEnabled      bool               `json:"notify_enabled"`
 	Filters            NotificationFilter `json:"filters,omitempty"`
 	AutoSummaryOnMatch bool               `json:"auto_summary_on_match"`
-	ContentPolicy      ContentPolicy      `json:"content_policy,omitempty"`
-	DelegatedScopes    []string           `json:"delegated_scopes,omitempty"`
+	summaryExplicit    bool
+	ContentPolicy      ContentPolicy `json:"content_policy,omitempty"`
+	DelegatedScopes    []string      `json:"delegated_scopes,omitempty"`
 }
 
 // PanelBinding represents a Telegram chat <-> urMail panel user binding.
@@ -334,6 +335,7 @@ type BindConsumeRequest struct {
 
 // BindConsumeResult describes the newly created binding.
 type BindConsumeResult struct {
+	binding        *MailboxBinding
 	Kind           string     `json:"kind"` // "panel" or "mailbox"
 	TenantID       FlexString `json:"tenant_id,omitempty"`
 	UserID         FlexString `json:"user_id,omitempty"`

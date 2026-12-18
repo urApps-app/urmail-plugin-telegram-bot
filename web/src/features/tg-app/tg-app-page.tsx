@@ -44,6 +44,8 @@ import {
   QueuedMail,
   setTgToken,
   summarizeTgMessage,
+  getTgBindings,
+  TgBindingPatch,
   TgContentPolicy,
   TgFolder,
   TgMailAction,
@@ -1258,20 +1260,54 @@ export function TgAppPage() {
     });
   };
 
+  const [savingBindingId, setSavingBindingId] = useState<number | null>(null);
+  const summaryRead = useRef(0);
+  // The mailbox preference may have changed in the workspace while this
+  // Mini App was open. Never let a late read overwrite a confirmed PATCH.
+  const refreshSummaryModes = async () => {
+    if (savingBindingId !== null) return;
+    const request = ++summaryRead.current;
+    const result = await getTgBindings().catch(() => null);
+    if (request !== summaryRead.current) return;
+    setBindings((current) => {
+      let changed = false;
+      const next = current.map((b) => {
+        const match = result?.bindings?.find(
+          (row) => row.id === b.id && row.mailbox_id === b.mailbox_id,
+        );
+        const local = result ? match?.summary_mode : b.summary_mode;
+        const workspace = match?.workspace_summary_mode ?? "unknown";
+        if (local === b.summary_mode && workspace === b.workspace_summary_mode)
+          return b;
+        changed = true;
+        return { ...b, summary_mode: local, workspace_summary_mode: workspace };
+      });
+      return changed ? next : current;
+    });
+  };
   const handleUpdateBinding = async (
     mailboxId: number,
-    patch: {
-      notify_enabled?: boolean;
-      is_default?: boolean;
-      auto_summary_on_match?: boolean;
-      filters?: { senders: string[]; folders: string[] };
-    },
+    patch: TgBindingPatch,
   ) => {
+    // Each PATCH returns the full binding, so avoid overlapping writes.
+    if (savingBindingId !== null) return;
+    summaryRead.current++;
+    setSavingBindingId(mailboxId);
     try {
       const link = bindings.find((b) => b.mailbox_id === mailboxId);
       if (!link?.id) throw new Error("BINDING_NOT_FOUND");
       const res = await updateTgBinding(mailboxId, link.id, patch);
       if (!bindingsRef.current.some((b) => b.id === link.id)) return;
+      if (res.binding?.id !== link.id || res.binding.mailbox_id !== mailboxId)
+        throw new Error("BINDING_NOT_FOUND");
+      if (
+        patch.summary_mode &&
+        res.binding.summary_mode !== patch.summary_mode
+      ) {
+        hapticError();
+        showToast(t("tg_app.auto_summary_unavailable"));
+        return;
+      }
       setBindings((prev) =>
         prev.map((b) => {
           if (b.mailbox_id === mailboxId) return res.binding;
@@ -1284,6 +1320,8 @@ export function TgAppPage() {
     } catch (err: unknown) {
       hapticError();
       showToast(errorMessage(err));
+    } finally {
+      setSavingBindingId(null);
     }
   };
 
@@ -2257,6 +2295,7 @@ export function TgAppPage() {
             appPrefs={appPrefs}
             onUpdateAppPrefs={updateAppPrefs}
             onUpdateMailboxPrefs={handleUpdateMailboxPrefs}
+            savingBindingId={savingBindingId}
             onUpdateBinding={handleUpdateBinding}
             onUnbind={handleUnbind}
             onAddMailbox={() => setShowBindForm(true)}
@@ -2336,6 +2375,7 @@ export function TgAppPage() {
                 onClick={() => {
                   hapticSelection();
                   setActiveTab("settings");
+                  void refreshSummaryModes();
                 }}
                 className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                   activeTab === "settings"

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 // HostHTTPRequest represents an outbound HTTP request executed by the plugin host.
@@ -56,6 +58,7 @@ type HostPlatform interface {
 	DoHTTPRequest(ctx context.Context, req HostHTTPRequest) (HostHTTPResponse, error)
 	KVGet(ctx context.Context, key string) ([]byte, bool, error)
 	KVPut(ctx context.Context, key string, val []byte, ttlSeconds int64) error
+	KVCompareAndPut(ctx context.Context, key string, val []byte, expected string) (bool, error)
 	KVClaim(ctx context.Context, key string, ttlSeconds int64) (bool, error)
 	KVDelete(ctx context.Context, key string) error
 	KVList(ctx context.Context, prefix string, limit int) ([]string, error)
@@ -880,7 +883,9 @@ func (b *HostAPIBackend) ConsumeBindToken(ctx context.Context, req BindConsumeRe
 	if _, err := b.doAPI(ctx, "POST", "/api/plugin/v1/bind-tokens/consume", payload, &link); err != nil {
 		return BindConsumeResult{}, err
 	}
+	mb := linkToMailboxBinding(link)
 	return BindConsumeResult{
+		binding:        &mb,
 		Kind:           "mailbox",
 		TenantID:       "1",
 		MailboxID:      link.MailboxID,
@@ -987,8 +992,7 @@ func (b *HostAPIBackend) ToggleMailboxNotify(ctx context.Context, chatID, mailbo
 	}
 	for _, link := range links {
 		if link.MailboxID == mailboxID {
-			prefs := cloneAnyMap(link.Preferences)
-			prefs["notify_enabled"] = notifyEnabled
+			prefs := map[string]any{"notify_enabled": notifyEnabled}
 			updated, err := b.PatchLink(ctx, link.ID, map[string]any{"preferences": prefs})
 			if err != nil {
 				return MailboxBinding{}, err
@@ -1438,6 +1442,7 @@ type TelegramMailboxPrefs struct {
 	NotifyNoteComment        bool `json:"notify_note_comment"`
 	NotifySyncAlerts         bool `json:"notify_sync_alerts"`
 	Saved                    bool `json:"-"`
+	revision                 string
 }
 
 func defaultTelegramMailboxPrefs() TelegramMailboxPrefs {
@@ -1461,8 +1466,12 @@ func (b *HostAPIBackend) GetTelegramMailboxPrefs(ctx context.Context, mailboxID 
 	if err != nil {
 		return prefs, err
 	}
-	if !ok || len(raw) == 0 {
+	prefs.revision = plugingo.KVDigest(raw, ok)
+	if !ok {
 		return prefs, nil
+	}
+	if strings.TrimSpace(string(raw)) == "null" {
+		return prefs, errInvalidPreferences
 	}
 	if err := json.Unmarshal(raw, &prefs); err != nil {
 		return defaultTelegramMailboxPrefs(), err
@@ -1476,15 +1485,30 @@ func (b *HostAPIBackend) UpdateTelegramMailboxPrefs(ctx context.Context, mailbox
 	if err != nil {
 		return prefs, err
 	}
+	mode, err := requestedSummaryMode(patch, "include_ai_summary")
+	if err != nil {
+		return prefs, err
+	}
+	if revision, supplied := patch["prefs_revision"]; supplied {
+		if revision != prefs.revision {
+			return prefs, errPreferenceConflict
+		}
+	} else if _, hasMode := patch["summary_mode"]; hasMode || (mode == summaryOn && prefs.summaryMode() == summaryOff) {
+		// A stale legacy form must not undo an explicit opt-out.
+		return prefs, errPreferenceConflict
+	}
 	if v, ok := patch["notify_new_mail"].(bool); ok {
 		prefs.NotifyNewMail = v
 	}
-	if v, ok := patch["include_ai_summary"].(bool); ok {
-		prefs.IncludeAISummary = v
-		prefs.InheritSummary = false
-	} else if !prefs.Saved {
-		prefs.InheritSummary = true
+	if mode == "" {
+		mode = prefs.summaryMode()
+	} else if mode == summaryOn && prefs.summaryMode() == summaryOn && patch["include_ai_summary"] == false {
+		// An older schema may edit only the boolean and echo the new
+		// mode unchanged. A legacy opt-out must still take effect.
+		mode = summaryOff
 	}
+	prefs.IncludeAISummary = mode == summaryOn
+	prefs.InheritSummary = mode == summaryInherit
 	if v, ok := patch["notify_login_alerts"].(bool); ok {
 		prefs.NotifyLoginAlerts = v
 	}
@@ -1503,9 +1527,14 @@ func (b *HostAPIBackend) UpdateTelegramMailboxPrefs(ctx context.Context, mailbox
 	if err != nil {
 		return prefs, err
 	}
-	if err := b.platform.KVPut(ctx, telegramMailboxPrefsKVKey(mailboxID), raw, 0); err != nil {
+	written, err := b.platform.KVCompareAndPut(ctx, telegramMailboxPrefsKVKey(mailboxID), raw, prefs.revision)
+	if err != nil {
 		return prefs, err
 	}
+	if !written {
+		return prefs, errPreferenceConflict
+	}
+	prefs.revision = plugingo.KVDigest(raw, true)
 	prefs.Saved = true
 	return prefs, nil
 }
@@ -1686,8 +1715,10 @@ func linkToMailboxBinding(link HostAccountLink) MailboxBinding {
 		if v, ok := link.Preferences["notify_enabled"].(bool); ok {
 			mb.NotifyEnabled = v
 		}
-		if v, ok := link.Preferences["auto_summary_on_match"].(bool); ok {
-			mb.AutoSummaryOnMatch = v
+		// The host merges JSON keys. An explicit null resets a link to inheritance.
+		if value := link.Preferences["auto_summary_on_match"]; value != nil {
+			mb.summaryExplicit = true
+			mb.AutoSummaryOnMatch, _ = value.(bool)
 		}
 		if fRaw, ok := link.Preferences["filters"]; ok && fRaw != nil {
 			if b, err := json.Marshal(fRaw); err == nil {
@@ -1705,14 +1736,6 @@ func containsInt64(list []int64, target int64) bool {
 		}
 	}
 	return false
-}
-
-func cloneAnyMap(src map[string]any) map[string]any {
-	out := make(map[string]any, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
 }
 
 var errDraftChanged = errors.New("draft has changed")

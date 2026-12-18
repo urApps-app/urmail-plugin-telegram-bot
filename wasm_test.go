@@ -184,14 +184,14 @@ func TestManifest(t *testing.T) {
 	if manifest.Compatibility.HostABI != "^3.0.0" {
 		t.Errorf("manifest.compatibility.host_abi = %q, want %q", manifest.Compatibility.HostABI, "^3.0.0")
 	}
-	if manifest.Compatibility.UrmailVersion != ">=2.14.0 <3.0.0" {
-		t.Errorf("manifest.compatibility.urmail_version = %q, want %q", manifest.Compatibility.UrmailVersion, ">=2.14.0 <3.0.0")
+	if manifest.Compatibility.UrmailVersion != ">=2.14.1 <3.0.0" {
+		t.Errorf("manifest.compatibility.urmail_version = %q, want %q", manifest.Compatibility.UrmailVersion, ">=2.14.1 <3.0.0")
 	}
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.14.0" {
-		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.14.0")
+	if manifest.Compatibility.TestedUpTo != "2.14.1" {
+		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.14.1")
 	}
 	if manifest.Icon != "assets/icon.svg" {
 		t.Errorf("manifest.icon = %q, want %q", manifest.Icon, "assets/icon.svg")

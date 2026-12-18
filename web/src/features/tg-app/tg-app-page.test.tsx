@@ -1587,6 +1587,7 @@ describe("TgAppPage", () => {
   function mailboxFixture(
     scopes: string[],
     reply: (call: MailCall) => Response | Promise<Response> | undefined,
+    binding: Record<string, unknown> = {},
   ) {
     const calls: MailCall[] = [];
     globalThis.fetch = vi.fn(
@@ -1603,7 +1604,11 @@ describe("TgAppPage", () => {
           method: init?.method ?? "GET",
         };
         calls.push(call);
-        if (path === "/auth")
+        if (path === "/me") {
+          const override = reply(call);
+          if (override) return override;
+        }
+        if (path === "/auth" || path === "/me")
           return Response.json({
             token: "fixture",
             telegram_user: { id: 1 },
@@ -1613,6 +1618,9 @@ describe("TgAppPage", () => {
               mailbox_address: "box" + mailbox_id + "@example.org",
               delegated_scopes: scopes,
               content_policy: "allow_send",
+              id: 100 + mailbox_id,
+              notify_enabled: true,
+              ...binding,
             })),
           });
         const result = reply(call);
@@ -1728,6 +1736,172 @@ describe("TgAppPage", () => {
     } finally {
       history.replaceState(null, "", "/");
     }
+  });
+  it.each([
+    ["inherit", "inherit", "default_off"],
+    ["inherit", "on", "enabled"],
+    ["inherit", "off", "mailbox_off"],
+    ["inherit", "unknown", "unknown_off"],
+    ["on", "inherit", "enabled"],
+    ["on", "on", "enabled"],
+    ["on", "off", "mailbox_off"],
+    ["on", "unknown", "unknown_off"],
+    ["off", "inherit", "binding_off"],
+    ["off", "on", "binding_off"],
+    ["off", "off", "both_off"],
+    ["off", "unknown", "binding_off"],
+    ["on", undefined, "unknown_off"],
+    [undefined, "on", "unavailable"],
+  ] as const)(
+    "explains automatic summaries for link %s and mailbox %s",
+    async (local, workspace, expected) => {
+      mailboxFixture(access, () => undefined, {
+        summary_mode: local,
+        workspace_summary_mode: workspace,
+        auto_summary_on_match: true,
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+      const select = screen.getByRole("combobox", {
+        name: "tg_app.auto_summary_toggle",
+      }) as HTMLSelectElement;
+      expect(select.value).toBe(local ?? "unknown");
+      expect(select.disabled).toBe(!local);
+      expect(screen.getByText("tg_app.auto_summary_" + expected)).toBeTruthy();
+    },
+  );
+  it.each([
+    [{ notify_enabled: false }, "muted"],
+    [{ content_policy: "notify_only" }, "restricted"],
+    [{ delegated_scopes: [] }, "restricted"],
+  ] as const)(
+    "shows policy and mute constraints for %o",
+    async (override, result) => {
+      mailboxFixture(access, () => undefined, {
+        summary_mode: "on",
+        workspace_summary_mode: "on",
+        ...override,
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+      expect(screen.getByText("tg_app.auto_summary_" + result)).toBeTruthy();
+    },
+  );
+  it("saves only the current link's summary mode, awaits confirmation and preserves unsaved filters", async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const calls = mailboxFixture(
+      access,
+      (c) => {
+        if (c.path === "/bindings/51") return pending;
+      },
+      { summary_mode: "off", workspace_summary_mode: "on" },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+    const filters = screen.getByPlaceholderText(
+      "@github.com, billing@example.com",
+    );
+    fireEvent.change(filters, { target: { value: "pending@example.com" } });
+    const select = screen.getByRole("combobox", {
+      name: "tg_app.auto_summary_toggle",
+    }) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "inherit" } });
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("off");
+    expect(screen.getByText("tg_app.saving")).toBeTruthy();
+    const patches = calls.filter((c) => c.method === "PATCH");
+    expect(patches.map((c) => c.body)).toEqual([{ summary_mode: "inherit" }]);
+    expect(patches[0].query.get("link_id")).toBe("151");
+    finish(
+      Response.json({
+        binding: {
+          id: 151,
+          mailbox_id: 51,
+          mailbox_address: "box51@example.org",
+          delegated_scopes: access,
+          notify_enabled: true,
+          summary_mode: "inherit",
+          workspace_summary_mode: "off",
+        },
+      }),
+    );
+    await screen.findByText("tg_app.auto_summary_mailbox_off");
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe("inherit");
+    expect(screen.getByDisplayValue("pending@example.com")).toBe(filters);
+    expect(calls.some((c) => c.path.endsWith("/summarize"))).toBe(false);
+  });
+  it("refreshes a changed workspace mode and ignores a late read after saving", async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const original = {
+      id: 151,
+      mailbox_id: 51,
+      mailbox_address: "box51@example.org",
+      delegated_scopes: access,
+      notify_enabled: true,
+      summary_mode: "inherit",
+    };
+    let reads = 0;
+    mailboxFixture(
+      access,
+      (c) => {
+        if (c.path === "/me")
+          return ++reads === 1
+            ? Response.json({
+                bindings: [{ ...original, workspace_summary_mode: "off" }],
+              })
+            : pending;
+        if (c.path === "/bindings/51")
+          return Response.json({
+            binding: {
+              ...original,
+              summary_mode: "off",
+              workspace_summary_mode: "on",
+            },
+          });
+      },
+      { summary_mode: "inherit", workspace_summary_mode: "on" },
+    );
+    const settings = await screen.findByRole("button", { name: "设置" });
+    fireEvent.click(settings);
+    await screen.findByText("tg_app.auto_summary_mailbox_off");
+    fireEvent.click(settings);
+    const select = screen.getByRole("combobox", {
+      name: "tg_app.auto_summary_toggle",
+    }) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "off" } });
+    await screen.findByText("tg_app.auto_summary_binding_off");
+    await act(async () =>
+      release(
+        Response.json({
+          bindings: [{ ...original, workspace_summary_mode: "on" }],
+        }),
+      ),
+    );
+    expect(select.value).toBe("off");
+    expect(screen.getByText("tg_app.auto_summary_binding_off")).toBeTruthy();
+  });
+  it("keeps the confirmed mode when the update fails", async () => {
+    mailboxFixture(
+      access,
+      (c) =>
+        c.path === "/bindings/51"
+          ? Response.json({ error: "OFFLINE" }, { status: 503 })
+          : undefined,
+      { summary_mode: "inherit", workspace_summary_mode: "on" },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+    const select = screen.getByRole("combobox", {
+      name: "tg_app.auto_summary_toggle",
+    }) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "off" } });
+    await screen.findByText("OFFLINE");
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe("inherit");
+    expect(screen.getByText("tg_app.auto_summary_enabled")).toBeTruthy();
   });
   it("keeps draft progress in the heading and recovery details after the fields", async () => {
     mailboxFixture(access, (c) => {

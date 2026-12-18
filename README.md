@@ -2,7 +2,7 @@
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
-Version 4.6.1 requires urMail `>=2.14.0 <3.0.0` (tested up to 2.14.0), Host ABI 3, and UI contract 2.
+Version 4.6.1 requires urMail `>=2.14.1 <3.0.0` (tested up to 2.14.1), Host ABI 3, and UI contract 2.
 
 ## Features
 
@@ -83,6 +83,7 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
 
 ### 4.6.1
 
+- Show automatic summary preferences separately for Workspace and the Mini App. Either explicit off wins. Unset inherits the other side and two unset preferences stay off. Preserve existing saved false values as off. This does not change manual summary requests.
 - Keep recipient, subject and body fields stationary while the Mini App saves drafts or requests address corrections.
 - Keep queue receipts clear of the editor title and controls. Reveal Undo after sending from a scrolled editor.
 - Exercise delayed draft and queue responses in the recovery test.

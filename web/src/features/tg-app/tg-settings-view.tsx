@@ -6,8 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { confirmTelegramAction, hapticSelection } from "./telegram-sdk";
-import { hasScope } from "./tg-app-api";
-import type { TgMailboxBinding, TgMailboxPreferences } from "./tg-app-api";
+import { hasScope, tgPolicyAllows } from "./tg-app-api";
+import type {
+  TgMailboxBinding,
+  TgMailboxPreferences,
+  TgBindingPatch,
+  TgSummaryMode,
+} from "./tg-app-api";
 import type { TgAppPrefs } from "./tg-app-prefs";
 import { formatFileSize } from "./tg-app-utils";
 
@@ -25,17 +30,35 @@ export interface TgSettingsViewProps {
       remove_trusted_sender?: string;
     },
   ) => Promise<void>;
-  onUpdateBinding: (
-    mailboxId: number,
-    patch: {
-      notify_enabled?: boolean;
-      is_default?: boolean;
-      auto_summary_on_match?: boolean;
-      filters?: { senders: string[]; folders: string[] };
-    },
-  ) => Promise<void>;
+  savingBindingId: number | null;
+  onUpdateBinding: (mailboxId: number, patch: TgBindingPatch) => Promise<void>;
   onUnbind: (mailboxId: number) => Promise<void>;
   onAddMailbox: () => void;
+}
+
+function knownSummaryMode(value?: string): value is TgSummaryMode {
+  return value === "inherit" || value === "on" || value === "off";
+}
+
+// The legacy boolean cannot distinguish inheritance from an explicit opt-out.
+function summaryStatus(binding: TgMailboxBinding) {
+  const local = binding.summary_mode;
+  const mailbox = binding.workspace_summary_mode;
+  if (!knownSummaryMode(local)) return "tg_app.auto_summary_unavailable";
+  if (local === "off" && mailbox === "off")
+    return "tg_app.auto_summary_both_off";
+  if (local === "off") return "tg_app.auto_summary_binding_off";
+  if (mailbox === "off") return "tg_app.auto_summary_mailbox_off";
+  if (!knownSummaryMode(mailbox)) return "tg_app.auto_summary_unknown_off";
+  if (local === "inherit" && mailbox === "inherit")
+    return "tg_app.auto_summary_default_off";
+  if (!binding.notify_enabled) return "tg_app.auto_summary_muted";
+  if (
+    !hasScope(binding, "mail:read") ||
+    !tgPolicyAllows(binding.content_policy, "summarize")
+  )
+    return "tg_app.auto_summary_restricted";
+  return "tg_app.auto_summary_enabled";
 }
 
 export function TgSettingsView({
@@ -45,6 +68,7 @@ export function TgSettingsView({
   appPrefs,
   onUpdateAppPrefs,
   onUpdateMailboxPrefs,
+  savingBindingId,
   onUpdateBinding,
   onUnbind,
   onAddMailbox,
@@ -61,16 +85,12 @@ export function TgSettingsView({
   >({});
   const [savingFiltersId, setSavingFiltersId] = useState<number | null>(null);
 
-  useEffect(() => {
-    const nextSenders: Record<number, string> = {};
-    const nextFolders: Record<number, string> = {};
-    for (const b of bindings) {
-      nextSenders[b.mailbox_id] = (b.filters?.senders ?? []).join(", ");
-      nextFolders[b.mailbox_id] = (b.filters?.folders ?? []).join(", ");
-    }
-    setSendersDraftById(nextSenders);
-    setFoldersDraftById(nextFolders);
-  }, [bindings]);
+  // Saving a summary preference also refreshes the whole binding. Keep
+  // in-progress filter edits attached to the exact link across that refresh.
+  const senderValue = (b: TgMailboxBinding) =>
+    sendersDraftById[b.id] ?? (b.filters?.senders ?? []).join(", ");
+  const folderValue = (b: TgMailboxBinding) =>
+    foldersDraftById[b.id] ?? (b.filters?.folders ?? []).join(", ");
 
   useEffect(() => {
     if (expandedId && bindings.some((b) => b.mailbox_id === expandedId)) return;
@@ -78,14 +98,15 @@ export function TgSettingsView({
     if (fallback) setExpandedId(fallback);
   }, [activeBinding, bindings, expandedId]);
 
-  const handleSaveFilters = async (mailboxId: number) => {
+  const handleSaveFilters = async (binding: TgMailboxBinding) => {
+    const mailboxId = binding.mailbox_id;
     setSavingFiltersId(mailboxId);
     try {
-      const senders = (sendersDraftById[mailboxId] ?? "")
+      const senders = senderValue(binding)
         .split(/[,\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
-      const foldersList = (foldersDraftById[mailboxId] ?? "")
+      const foldersList = folderValue(binding)
         .split(/[,\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
@@ -128,6 +149,11 @@ export function TgSettingsView({
 
       {bindings.map((b) => {
         const expanded = expandedId === b.mailbox_id;
+        const workspace = knownSummaryMode(b.workspace_summary_mode)
+          ? b.workspace_summary_mode
+          : "unknown";
+        const canSetSummary = !!b.id && knownSummaryMode(b.summary_mode);
+        const summaryId = "summary-" + b.mailbox_id;
         const mbPrefs = mailboxPrefsById[b.mailbox_id];
         const quotaUsed = mbPrefs?.quota_used_bytes ?? 0;
         const quotaLimit = mbPrefs?.quota_limit_bytes ?? 0;
@@ -187,6 +213,7 @@ export function TgSettingsView({
                     size="sm"
                     variant="outline"
                     className="h-7 rounded-lg px-2 text-xs"
+                    disabled={savingBindingId !== null}
                     onClick={() => {
                       hapticSelection();
                       void onUpdateBinding(b.mailbox_id, { is_default: true });
@@ -235,6 +262,10 @@ export function TgSettingsView({
                     </div>
                   </div>
                   <Switch
+                    aria-label={t("tg_app.notify_toggle", {
+                      defaultValue: "接收新邮件推送",
+                    })}
+                    disabled={savingBindingId !== null}
                     checked={b.notify_enabled}
                     onCheckedChange={(checked) => {
                       hapticSelection();
@@ -245,28 +276,62 @@ export function TgSettingsView({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-medium">
-                      {t("tg_app.auto_summary_toggle", {
-                        defaultValue: "推送附带 AI 摘要",
-                      })}
-                    </div>
-                    <div className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-                      {t("tg_app.auto_summary_hint", {
-                        defaultValue: "需平台策略允许 AI 摘要时生效",
-                      })}
-                    </div>
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-medium" htmlFor={summaryId}>
+                      {t("tg_app.auto_summary_toggle")}
+                    </label>
+                    <select
+                      id={summaryId}
+                      value={canSetSummary ? b.summary_mode : "unknown"}
+                      disabled={!canSetSummary || savingBindingId !== null}
+                      aria-describedby={
+                        summaryId + "-state " + summaryId + "-hint"
+                      }
+                      className="h-9 max-w-full rounded-lg border border-border/60 bg-[var(--tg-theme-bg-color,hsl(var(--background)))] px-2 disabled:opacity-60"
+                      onChange={(event) => {
+                        const mode = event.currentTarget.value;
+                        if (!knownSummaryMode(mode)) return;
+                        hapticSelection();
+                        void onUpdateBinding(b.mailbox_id, {
+                          summary_mode: mode,
+                        });
+                      }}
+                    >
+                      {!canSetSummary && (
+                        <option value="unknown">
+                          {t("tg_app.auto_summary_unknown")}
+                        </option>
+                      )}
+                      <option value="inherit">
+                        {t("tg_app.auto_summary_inherit")}
+                      </option>
+                      <option value="on">{t("tg_app.auto_summary_on")}</option>
+                      <option value="off">
+                        {t("tg_app.auto_summary_off")}
+                      </option>
+                    </select>
                   </div>
-                  <Switch
-                    checked={b.auto_summary_on_match}
-                    onCheckedChange={(checked) => {
-                      hapticSelection();
-                      void onUpdateBinding(b.mailbox_id, {
-                        auto_summary_on_match: checked,
-                      });
-                    }}
-                  />
+                  <div
+                    id={summaryId + "-state"}
+                    role="status"
+                    className="space-y-1 leading-4"
+                  >
+                    {(workspace !== "off" || !canSetSummary) && (
+                      <p>{t("tg_app.auto_summary_workspace_" + workspace)}</p>
+                    )}
+                    <p>
+                      {savingBindingId === b.mailbox_id
+                        ? t("tg_app.saving")
+                        : t(summaryStatus(b))}
+                    </p>
+                  </div>
+                  <p
+                    id={summaryId + "-hint"}
+                    className="text-[11px] leading-4 text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
+                  >
+                    {t("tg_app.auto_summary_hint")}
+                  </p>
                 </div>
 
                 {hasScope(b, "mail:write") ? (
@@ -361,11 +426,11 @@ export function TgSettingsView({
                       })}
                     </label>
                     <Input
-                      value={sendersDraftById[b.mailbox_id] ?? ""}
+                      value={senderValue(b)}
                       onChange={(e) =>
                         setSendersDraftById((prev) => ({
                           ...prev,
-                          [b.mailbox_id]: e.target.value,
+                          [b.id]: e.target.value,
                         }))
                       }
                       placeholder="@github.com, billing@example.com"
@@ -379,11 +444,11 @@ export function TgSettingsView({
                       })}
                     </label>
                     <Input
-                      value={foldersDraftById[b.mailbox_id] ?? ""}
+                      value={folderValue(b)}
                       onChange={(e) =>
                         setFoldersDraftById((prev) => ({
                           ...prev,
-                          [b.mailbox_id]: e.target.value,
+                          [b.id]: e.target.value,
                         }))
                       }
                       placeholder="INBOX"
@@ -393,9 +458,12 @@ export function TgSettingsView({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={savingFiltersId === b.mailbox_id}
+                    disabled={
+                      savingBindingId !== null ||
+                      savingFiltersId === b.mailbox_id
+                    }
                     className="h-8.5 w-full rounded-xl text-xs"
-                    onClick={() => void handleSaveFilters(b.mailbox_id)}
+                    onClick={() => void handleSaveFilters(b)}
                   >
                     {savingFiltersId === b.mailbox_id
                       ? t("tg_app.saving", { defaultValue: "保存中..." })

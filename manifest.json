@@ -16,8 +16,8 @@
     "host_abi": "^3.0.0",
     "host_api": "^1.0.0",
     "core_sdk": "^3.0.0",
-    "urmail_version": ">=2.14.0 <3.0.0",
-    "tested_up_to": "2.14.0",
+    "urmail_version": ">=2.14.1 <3.0.0",
+    "tested_up_to": "2.14.1",
     "ui_contract": 2
   },
   "host_capabilities": [
@@ -106,7 +106,8 @@
         "title_key": "plugin.telegram-bot.user_section.notifications",
         "fields": [
           "notify_new_mail",
-          "include_ai_summary",
+          "summary_mode",
+          "summary_binding_state",
           "notify_login_alerts",
           "notify_calendar_invitation",
           "notify_task_assigned",
@@ -123,11 +124,36 @@
         "title_key": "plugin.telegram.ui.pref_new_mail",
         "default": true
       },
-      "include_ai_summary": {
-        "type": "boolean",
-        "title": "Include AI summary in notifications",
+      "summary_mode": {
+        "type": "string",
+        "title": "Automatic AI summaries for this mailbox",
         "title_key": "plugin.telegram.ui.pref_ai_summary",
-        "default": false
+        "description": "Off on either side stops automatic summaries. If both sides are unset, summaries stay off. Manual requests are unchanged.",
+        "description_key": "plugin.telegram.ui.pref_summary_help",
+        "enum": ["inherit", "on", "off"],
+        "x-enum-label-keys": {
+          "inherit": "plugin.telegram.ui.pref_summary_inherit",
+          "on": "plugin.telegram.ui.pref_summary_on",
+          "off": "plugin.telegram.ui.pref_summary_off"
+        },
+        "default": "inherit"
+      },
+      "summary_binding_state": {
+        "type": "string",
+        "readOnly": true,
+        "title": "Automatic summaries in the Mini App",
+        "title_key": "plugin.telegram.ui.pref_binding_title",
+        "description": "Check or change each binding in the Mini App settings.",
+        "description_key": "plugin.telegram.ui.pref_binding_help",
+        "enum": ["unknown", "inherit", "on", "off", "mixed"],
+        "x-enum-label-keys": {
+          "unknown": "plugin.telegram.ui.pref_binding_unknown",
+          "inherit": "plugin.telegram.ui.pref_binding_inherit",
+          "on": "plugin.telegram.ui.pref_binding_on",
+          "off": "plugin.telegram.ui.pref_binding_off",
+          "mixed": "plugin.telegram.ui.pref_binding_mixed"
+        },
+        "default": "unknown"
       },
       "notify_login_alerts": {
         "type": "boolean",

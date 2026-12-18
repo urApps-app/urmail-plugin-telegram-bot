@@ -439,7 +439,7 @@ func (h *MiniAppHandler) handleAuth(ctx context.Context, req PluginHTTPRequest) 
 		"telegram_user":  tgUser,
 		"bot_username":   rc.BotUsername,
 		"content_policy": policy,
-		"bindings":       formatMiniAppBindings(bindings, policy),
+		"bindings":       h.formatMiniAppBindings(ctx, bindings, policy),
 		"ops_authorized": h.backend.authorizedOpsUser(ctx, tgUser.ID),
 	})
 }
@@ -450,7 +450,7 @@ func (h *MiniAppHandler) ensureRuntimeConfig(ctx context.Context) {
 	}
 }
 
-func formatMiniAppBinding(b MailboxBinding, fallbackPolicy ContentPolicy) map[string]any {
+func (h *MiniAppHandler) formatMiniAppBinding(ctx context.Context, b MailboxBinding, fallbackPolicy ContentPolicy) map[string]any {
 	tid, _ := strconv.ParseInt(strings.TrimSpace(string(b.TenantID)), 10, 64)
 	if tid <= 0 {
 		tid = 1
@@ -464,19 +464,25 @@ func formatMiniAppBinding(b MailboxBinding, fallbackPolicy ContentPolicy) map[st
 		folders = []string{}
 	}
 	pol := EffectiveBindingPolicy(b.ContentPolicy, fallbackPolicy)
+	workspace := summaryUnknown
+	if prefs, err := h.backend.GetTelegramMailboxPrefs(ctx, b.MailboxID); err == nil {
+		workspace = prefs.summaryMode()
+	}
 	return map[string]any{
-		"id":                    b.ID,
-		"tenant_id":             tid,
-		"mailbox_id":            b.MailboxID,
-		"mailbox_address":       b.MailboxAddress,
-		"telegram_chat_id":      b.TelegramChatID,
-		"telegram_username":     b.TelegramUsername,
-		"locale":                b.Locale,
-		"is_default":            b.IsDefault,
-		"notify_enabled":        b.NotifyEnabled,
-		"auto_summary_on_match": b.AutoSummaryOnMatch,
-		"content_policy":        pol,
-		"delegated_scopes":      b.DelegatedScopes,
+		"id":                     b.ID,
+		"tenant_id":              tid,
+		"mailbox_id":             b.MailboxID,
+		"mailbox_address":        b.MailboxAddress,
+		"telegram_chat_id":       b.TelegramChatID,
+		"telegram_username":      b.TelegramUsername,
+		"locale":                 b.Locale,
+		"is_default":             b.IsDefault,
+		"notify_enabled":         b.NotifyEnabled,
+		"auto_summary_on_match":  b.AutoSummaryOnMatch,
+		"summary_mode":           b.summaryMode(),
+		"workspace_summary_mode": workspace,
+		"content_policy":         pol,
+		"delegated_scopes":       b.DelegatedScopes,
 		"filters": map[string]any{
 			"senders": senders,
 			"folders": folders,
@@ -484,10 +490,10 @@ func formatMiniAppBinding(b MailboxBinding, fallbackPolicy ContentPolicy) map[st
 	}
 }
 
-func formatMiniAppBindings(bindings []MailboxBinding, fallbackPolicy ContentPolicy) []map[string]any {
+func (h *MiniAppHandler) formatMiniAppBindings(ctx context.Context, bindings []MailboxBinding, fallbackPolicy ContentPolicy) []map[string]any {
 	out := make([]map[string]any, 0, len(bindings))
 	for _, b := range bindings {
-		out = append(out, formatMiniAppBinding(b, fallbackPolicy))
+		out = append(out, h.formatMiniAppBinding(ctx, b, fallbackPolicy))
 	}
 	return out
 }
@@ -507,7 +513,7 @@ func (h *MiniAppHandler) handleMe(ctx context.Context, claims *MiniAppClaims) Pl
 		"telegram_username": claims.TelegramUsername,
 		"locale":            claims.Locale,
 		"content_policy":    policy,
-		"bindings":          formatMiniAppBindings(bindings, policy),
+		"bindings":          h.formatMiniAppBindings(ctx, bindings, policy),
 		"ops_authorized":    h.backend.authorizedOpsUser(ctx, claims.TelegramUserID),
 	})
 }
@@ -754,7 +760,14 @@ func (h *MiniAppHandler) handleBindConfirm(ctx context.Context, req PluginHTTPRe
 	if err != nil {
 		return mapBackendError(err)
 	}
-	return jsonResp(200, res)
+	var binding map[string]any
+	if mb := res.binding; mb != nil && mb.ID > 0 && mb.MailboxID > 0 && mb.TelegramChatID == claims.TelegramUserID && mb.TelegramUserID == claims.TelegramUserID {
+		binding = h.formatMiniAppBinding(ctx, *mb, h.backend.GetSelfContentPolicy(ctx))
+	}
+	return jsonResp(200, struct {
+		BindConsumeResult
+		Binding map[string]any `json:"binding,omitempty"`
+	}{res, binding})
 }
 
 func requestedLink(req PluginHTTPRequest) (int64, bool) {
@@ -781,7 +794,8 @@ func (h *MiniAppHandler) handleUpdateBinding(ctx context.Context, req PluginHTTP
 	var body struct {
 		IsDefault          *bool               `json:"is_default"`
 		NotifyEnabled      *bool               `json:"notify_enabled"`
-		AutoSummaryOnMatch *bool               `json:"auto_summary_on_match"`
+		SummaryMode        json.RawMessage     `json:"summary_mode"`
+		AutoSummaryOnMatch json.RawMessage     `json:"auto_summary_on_match"`
 		Filters            *NotificationFilter `json:"filters"`
 	}
 	if err := decodeJSONBody(req.BodyB64, &body); err != nil {
@@ -801,21 +815,34 @@ func (h *MiniAppHandler) handleUpdateBinding(ctx context.Context, req PluginHTTP
 			if body.IsDefault != nil {
 				patch["is_active_selection"] = *body.IsDefault
 			}
-			prefs := cloneAnyMap(link.Preferences)
-			prefsChanged := false
+			// Host preferences use JSON merge. Never echo unrelated keys read
+			// before a concurrent privacy change.
+			prefs := map[string]any{}
 			if body.NotifyEnabled != nil {
 				prefs["notify_enabled"] = *body.NotifyEnabled
-				prefsChanged = true
 			}
-			if body.AutoSummaryOnMatch != nil {
-				prefs["auto_summary_on_match"] = *body.AutoSummaryOnMatch
-				prefsChanged = true
+			if body.SummaryMode != nil || body.AutoSummaryOnMatch != nil {
+				var patchFields map[string]any
+				if decodeJSONBody(req.BodyB64, &patchFields) != nil {
+					return invalidMiniInput()
+				}
+				mode, err := requestedSummaryMode(patchFields, "auto_summary_on_match")
+				if err != nil {
+					return invalidMiniInput()
+				}
+				if body.SummaryMode == nil && mode == summaryOn && linkToMailboxBinding(link).summaryMode() == summaryOff {
+					return jsonResp(409, map[string]string{"error": "PREFERENCES_CHANGED"})
+				}
+				if mode == summaryInherit {
+					prefs["auto_summary_on_match"] = nil
+				} else {
+					prefs["auto_summary_on_match"] = mode == summaryOn
+				}
 			}
 			if body.Filters != nil {
 				prefs["filters"] = body.Filters
-				prefsChanged = true
 			}
-			if prefsChanged {
+			if len(prefs) > 0 {
 				patch["preferences"] = prefs
 			}
 			updated, err := h.backend.PatchLink(ctx, link.ID, patch)
@@ -828,7 +855,7 @@ func (h *MiniAppHandler) handleUpdateBinding(ctx context.Context, req PluginHTTP
 			mb := linkToMailboxBinding(updated)
 			policy := h.backend.GetSelfContentPolicy(ctx)
 			return jsonResp(200, map[string]any{
-				"binding": formatMiniAppBinding(mb, policy),
+				"binding": h.formatMiniAppBinding(ctx, mb, policy),
 			})
 		}
 	}

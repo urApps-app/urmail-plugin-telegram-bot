@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/urApps-app/urmail-plugin-telegram-bot/bot"
+	plugingo "github.com/urApps-app/urmail/sdk/plugin-go"
 )
 
 type mockHostPlatform struct {
@@ -74,6 +75,17 @@ func (m *mockHostPlatform) KVPut(_ context.Context, key string, val []byte, _ in
 	defer m.mu.Unlock()
 	m.kv[key] = append([]byte(nil), val...)
 	return nil
+}
+
+func (m *mockHostPlatform) KVCompareAndPut(_ context.Context, key string, val []byte, expected string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old, ok := m.kv[key]
+	if plugingo.KVDigest(old, ok) != expected {
+		return false, nil
+	}
+	m.kv[key] = append([]byte(nil), val...)
+	return true, nil
 }
 
 func (m *mockHostPlatform) KVClaim(_ context.Context, key string, _ int64) (bool, error) {
