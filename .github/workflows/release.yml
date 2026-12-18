@@ -14,9 +14,13 @@ permissions:
   contents: read
 
 env:
-  # Immutable urmail core commit used to build urmailctl (v2.14.1). Never use a
+  # Immutable urmail core commit used to build urmailctl (v2.15.0). Never use a
   # mutable tag or branch here; update the full SHA deliberately after review.
-  URMAILCTL_REF: d2f0f4c2b6ba8e12cb5e36f021fed8dcc85c8d27
+  URMAILCTL_REF: dca800353d96f6d0269975386d14ccb2823846b2
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -88,14 +92,38 @@ jobs:
           cache: false
 
       - name: Build urmailctl
-        run: (cd .urmail-src && go build -o "${RUNNER_TEMP}/urmailctl" ./cmd/urmailctl)
+        run: (cd .urmail-src && go build -o "${RUNNER_TEMP}/urmailctl" ./cmd/urmailctl && go build -o "${RUNNER_TEMP}/catalog-receipt" ./scripts/catalog-receipt)
+
+      - name: Check for an immutable published package
+        id: asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jq -e --arg version "${GITHUB_REF_NAME#v}" '
+            .version == $version and (.requires_manual_action | type == "boolean") and
+            ([.release_notes["zh-CN"], .release_notes.en] | all(
+              [.summary, .upgrade_steps] | all(type == "string" and test("\\S"))))' catalog-release.json
+          code="$(curl -sS -o "$RUNNER_TEMP/release.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")"
+          case "$code" in
+            404) echo "reuse=false" >> "$GITHUB_OUTPUT" ;;
+            200)
+              jq -e '[.assets[] | select(.name=="telegram-bot.urplug" and .state=="uploaded")] | length==1' "$RUNNER_TEMP/release.json"
+              echo "reuse=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "::error::Release lookup failed ($code)"; exit 1 ;;
+          esac
 
       - name: Set up Go
+        if: steps.asset.outputs.reuse != 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
       - name: Set up Node.js
+        if: steps.asset.outputs.reuse != 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
@@ -103,6 +131,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Run Go tests & WASM vet
+        if: steps.asset.outputs.reuse != 'true'
         run: |
           make check-version
           go test -count=1 -race ./...
@@ -110,13 +139,15 @@ jobs:
 
       # `make build` runs `npm ci` inside web/ (see Makefile).
       - name: Build plugin
+        if: steps.asset.outputs.reuse != 'true'
         run: make build
 
       - name: Run Mini App tests
+        if: steps.asset.outputs.reuse != 'true'
         run: cd web && npx vitest run
 
       - name: Pack and sign .urplug
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.asset.outputs.reuse != 'true'
         env:
           URMAIL_OFFICIAL_SIGNING_KEY: ${{ secrets.URMAIL_OFFICIAL_SIGNING_KEY }}
         run: |
@@ -134,35 +165,16 @@ jobs:
           make pack URMAILCTL="${RUNNER_TEMP}/urmailctl" SIGNING_KEY="${KEY_FILE}"
 
       - name: Upload Release Asset
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.asset.outputs.reuse != 'true'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: dist/telegram-bot.urplug
           fail_on_unmatched_files: true
+          overwrite_files: false
 
-      # The dispatch payload carries ONLY repo/tag/asset. The catalog workflow
-      # validates every field against strict allow-lists and derives the kind itself.
-      - name: Notify urmail-catalog
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Register and verify the original signed release in both catalogs
         env:
           CATALOG_DISPATCH_TOKEN: ${{ secrets.CATALOG_DISPATCH_TOKEN }}
-          RELEASE_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_ASSET: telegram-bot.urplug
-        run: |
-          set -euo pipefail
-          if [ -z "${CATALOG_DISPATCH_TOKEN}" ]; then
-            echo "CATALOG_DISPATCH_TOKEN is not set; skipping catalog dispatch"
-            exit 0
-          fi
-          PAYLOAD="$(jq -cn \
-            --arg repo "${RELEASE_REPO}" \
-            --arg tag "${RELEASE_TAG}" \
-            --arg asset "${RELEASE_ASSET}" \
-            '{event_type: "extension-released", client_payload: {repo: $repo, tag: $tag, asset: $asset}}')"
-          curl -fsSL -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${CATALOG_DISPATCH_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            https://api.github.com/repos/urApps-app/urmail-catalog/dispatches \
-            -d "${PAYLOAD}"
+        working-directory: .urmail-src
+        run: bash scripts/register-catalog-release.sh

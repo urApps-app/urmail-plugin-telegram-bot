@@ -1,0 +1,14 @@
+{
+  "version": "4.6.2",
+  "release_notes": {
+    "zh-CN": {
+      "summary": "运维页移除已退役主题的专用提示，保留其他告警及状态。发布时校验两份签名目录。",
+      "upgrade_steps": "无需额外操作"
+    },
+    "en": {
+      "summary": "Remove obsolete external-theme actions from operations and verify both signed catalogs on release. Existing bindings are preserved.",
+      "upgrade_steps": "None"
+    }
+  },
+  "requires_manual_action": false
+}

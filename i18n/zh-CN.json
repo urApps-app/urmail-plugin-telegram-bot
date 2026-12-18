@@ -174,7 +174,6 @@
   "tg_app.ops_preview": "已显示 {{shown}} / 共 {{total}}",
   "tg_app.ops_seen": "最近观测",
   "tg_app.ops_old_alert": "超过 24 小时未更新，请复核",
-  "tg_app.ops_theme": "主题版本不兼容",
   "tg_app.ops_plugin": "插件版本不兼容",
   "tg_app.ops_hook": "扩展已进入安全模式",
   "tg_app.ops_pressure": "投递队列积压",

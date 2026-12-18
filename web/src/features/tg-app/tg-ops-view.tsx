@@ -355,8 +355,6 @@ export function TgOpsView({
     ) : null;
   const alertTitle = (kind: string) => {
     switch (kind) {
-      case "theme_incompatible":
-        return t("tg_app.ops_theme");
       case "plugin_incompatible":
         return t("tg_app.ops_plugin");
       case "hook_stage_safe_mode":
@@ -628,7 +626,6 @@ export function TgOpsView({
                         {alert.alert_key.startsWith(alert.kind + ":") &&
                         /^[a-zA-Z0-9_.:-]{1,96}$/.test(alert.alert_key) &&
                         [
-                          "theme_incompatible",
                           "plugin_incompatible",
                           "hook_stage_safe_mode",
                         ].includes(alert.kind)

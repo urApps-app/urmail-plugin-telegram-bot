@@ -174,7 +174,6 @@
   "tg_app.ops_preview": "Showing {{shown}} of {{total}}",
   "tg_app.ops_seen": "Last seen",
   "tg_app.ops_old_alert": "Not updated in 24h. Verify status.",
-  "tg_app.ops_theme": "Theme incompatible",
   "tg_app.ops_plugin": "Plugin incompatible",
   "tg_app.ops_hook": "Extension safe mode",
   "tg_app.ops_pressure": "Delivery backlog",
