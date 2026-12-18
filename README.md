@@ -1,10 +1,10 @@
 # urMail Telegram Bot Plugin
 
-Version 4.6.2 · Remove obsolete external-theme actions from operations and verify both signed catalogs on release. Existing bindings are preserved. No manual upgrade steps are required.
+Version 4.6.3 · Clarify missing Manage Mail (mail:write) prompts and guide users directly to Workspace Settings → Connected Apps → Telegram Bot → Manage Permissions. Existing bindings are preserved. No manual upgrade steps are required.
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
-Version 4.6.2 requires urMail `>=2.14.1 <3.0.0` (tested up to 2.15.0), Host ABI 3, and UI contract 2.
+Version 4.6.3 requires urMail `>=2.14.1 <3.0.0` (tested up to 2.15.0), Host ABI 3, and UI contract 2.
 
 ## Features
 

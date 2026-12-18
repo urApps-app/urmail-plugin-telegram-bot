@@ -21,6 +21,7 @@ func isEN(locale string) bool {
 type i18nBundle struct {
 	TemporaryFailure string
 	MissingWrite     string
+	MissingWriteHint string
 	MailChanged      string
 	RefreshFailed    string
 	SummaryPending   string
@@ -200,7 +201,8 @@ type i18nBundle struct {
 
 var bundleZH = i18nBundle{
 	TemporaryFailure: "当前服务不可用，请稍后重试。",
-	MissingWrite:     "需要修改权限？",
+	MissingWrite:     "开启邮件整理权限？",
+	MissingWriteHint: "在卡片上直接标为已读、星标、归档或标记垃圾邮件需要「管理邮件（mail:write）」权限。请在网页端「工作台设置 → 已连接应用 → Telegram Bot → 管理权限」中勾选并保存即可生效，现有读取和发送权限不变。",
 	MailChanged:      "邮件已移动、目录已变化或卡片已失效。请重新打开邮箱。",
 	RefreshFailed:    "邮箱操作已完成，卡片未能更新。请打开邮箱核对。",
 	SummaryPending:   "正在生成摘要。稍后可查询原任务。",
@@ -237,7 +239,7 @@ var bundleZH = i18nBundle{
 	ReadDisabled:            "当前安全策略不允许在 Telegram 中查看邮件正文（需要 full_body 或 allow_send），可通过 Mini App 安全查看。",
 	ReadFailed:              "读取邮件失败：%s",
 	SendDisabled:            "当前安全策略不允许在 Telegram 对话中发送邮件（需要 allow_send），可通过 Mini App 发送。",
-	ScopeRebindRequired:     "本次操作需要额外授权。请在工作台设置的已连接应用中检查 Telegram Bot 的权限，按需授权。现有读取和发送权限不变。",
+	ScopeRebindRequired:     "本次操作需要额外授权。请在网页端「工作台设置 → 已连接应用 → Telegram Bot → 管理权限」中按需勾选并保存。现有读取和发送权限不变。",
 	BtnAISummary:            "🤖 摘要",
 	BtnRead:                 "📖 查看正文",
 	BtnReply:                "↩️ 回复",
@@ -410,7 +412,8 @@ var bundleZH = i18nBundle{
 
 var bundleEN = i18nBundle{
 	TemporaryFailure: "Service unavailable. Please try again later.",
-	MissingWrite:     "Need write access?",
+	MissingWrite:     "Enable triage actions?",
+	MissingWriteHint: "Quick actions (mark read, star, archive, spam) require Manage Mail (mail:write) access. Open Workspace Settings → Connected Apps → Telegram Bot → Manage Permissions on the web to grant it. Existing read and send access is unchanged.",
 	MailChanged:      "The message moved or this card is stale. Reopen the mailbox.",
 	RefreshFailed:    "Mailbox updated. The card could not refresh. Check your mailbox.",
 	SummaryPending:   "Summary in progress. Check the same request later.",
@@ -447,7 +450,7 @@ var bundleEN = i18nBundle{
 	ReadDisabled:            "Blocked by security policy: reading body in chat requires full_body or allow_send. Open in Mini App instead.",
 	ReadFailed:              "Failed to read message: %s",
 	SendDisabled:            "Blocked by security policy: sending in chat requires allow_send. Open in Mini App instead.",
-	ScopeRebindRequired:     "This action requires additional access. Review Telegram Bot under Connected Apps in workspace settings and grant only what you need. Existing read and send access is unchanged.",
+	ScopeRebindRequired:     "This action requires additional access. Open Workspace Settings → Connected Apps → Telegram Bot → Manage Permissions on the web and grant only what you need. Existing read and send access is unchanged.",
 	BtnAISummary:            "🤖 Summary",
 	BtnRead:                 "📖 Read",
 	BtnReply:                "↩️ Reply",

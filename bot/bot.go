@@ -1846,6 +1846,9 @@ func (b *Bot) handleCallback(ctx context.Context, cb *TelegramCallbackQuery) err
 	case "q":
 		return b.handleChatQueue(ctx, botToken, cb, parts, msg)
 	case "grant":
+		if len(parts) >= 2 && parts[1] == "write" {
+			return b.replyAcknowledged(ctx, botToken, cb, msg.MissingWriteHint)
+		}
 		return b.replyAcknowledged(ctx, botToken, cb, msg.ScopeRebindRequired)
 	case "inb":
 		if len(parts) < 3 {

@@ -1,12 +1,12 @@
 {
-  "version": "4.6.2",
+  "version": "4.6.3",
   "release_notes": {
     "zh-CN": {
-      "summary": "运维页移除已退役主题的专用提示，保留其他告警及状态。发布时校验两份签名目录。",
+      "summary": "明确缺少邮件整理权限（mail:write）的按钮与引导文案，指向「工作台设置 → 已连接应用 → Telegram Bot → 管理权限」。",
       "upgrade_steps": "无需额外操作"
     },
     "en": {
-      "summary": "Remove obsolete external-theme actions from operations and verify both signed catalogs on release. Existing bindings are preserved.",
+      "summary": "Clarify missing Manage Mail (mail:write) prompts and guide users directly to Workspace Settings → Connected Apps → Telegram Bot → Manage Permissions.",
       "upgrade_steps": "None"
     }
   },
