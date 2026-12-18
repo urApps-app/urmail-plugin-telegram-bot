@@ -56,7 +56,7 @@ The host forwards only a fixed header allowlist to public routes (`Content-Type`
 - **Webhook**: the secret is a path segment (`/webhook/<secret>`, derived from the bot
   token); the `X-Telegram-Bot-Api-Secret-Token` header is still honoured if present.
 - **Mini App**: identity is Telegram `initData` (HMAC with the bot token, 5 minute
-  freshness) exchanged at `POST /app/api/auth` for a 30 minute plugin-signed session
+  freshness) exchanged at `POST /app/api/auth` for a 15-minute plugin-signed session
   token, sent as the `access_token` query parameter on later calls. No cookie, core
   token, CSRF value or `X-Urmail-*` header is trusted or read.
 - **Mailbox settings panel** (`/status`, `/preferences`, `/links/...`, ...): not public
@@ -83,6 +83,7 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
 
 ### 4.6.1
 
+- Identify expired sessions during compose. Copy unsaved edits before reopening the Mini App. Check recent submissions and mailbox drafts before attempting another send.
 - Show automatic summary preferences separately for Workspace and the Mini App. Either explicit off wins. Unset inherits the other side and two unset preferences stay off. Preserve existing saved false values as off. This does not change manual summary requests.
 - Keep recipient, subject and body fields stationary while the Mini App saves drafts or requests address corrections.
 - Keep queue receipts clear of the editor title and controls. Reveal Undo after sending from a scrolled editor.

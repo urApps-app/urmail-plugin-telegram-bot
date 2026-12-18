@@ -179,8 +179,9 @@ export function TgComposeView({
     seed.attachments ?? [],
   );
   const [readingFiles, setReadingFiles] = useState(false);
-  const [reviewPrompt, setReviewPrompt] = useState(false);
+  const [requestedReview, setReviewPrompt] = useState(false);
   const [recoveredReceipt, setRecoveredReceipt] = useState(false);
+  const reviewPrompt = requestedReview && (recent || recoveredReceipt);
   const [reviewed, setReviewed] = useState(false);
   const [unknown, setUnknown] = useState(false);
   const [closeRequested, setCloseRequested] = useState(false);
@@ -265,6 +266,7 @@ export function TgComposeView({
     sending || readingFiles || unknown || recoveredReceipt,
     linkId,
   );
+  const expired = draft.status === "expired";
   const reloadLatest = async () => {
     if (!draft.version.current || loadingDraft) return;
     setLoadingDraft(true);
@@ -276,13 +278,16 @@ export function TgComposeView({
         linkId,
       );
       onReload(draftSeed(mailboxId, result));
-    } catch {
-      setStatusMsg({ kind: "err", text: t("tg_app.mini_use_web") });
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status === 401)
+        draft.expire();
+      else setStatusMsg({ kind: "err", text: t("tg_app.mini_use_web") });
     } finally {
       setLoadingDraft(false);
     }
   };
   const disabled =
+    expired ||
     sending ||
     readingFiles ||
     loadingDraft ||
@@ -425,7 +430,7 @@ export function TgComposeView({
 
     if ((recent || recoveredReceipt) && !reviewed && !unknown) {
       setReviewPrompt(true);
-      setStatusMsg({ kind: "err", text: t("tg_app.mini_recent") });
+      setStatusMsg(null);
       return;
     }
     onBusy(true);
@@ -494,6 +499,12 @@ export function TgComposeView({
       onQueueSend({ mailboxId, payload, restoreSeed }, row, false);
     } catch (error) {
       hapticError();
+      if (error instanceof ApiRequestError && error.status === 401) {
+        // The token refresh already failed. Keep the original key and all
+        // editor fields intact, including changes after an earlier attempt.
+        draft.expire();
+        return;
+      }
       if (error instanceof ApiRequestError && error.code === "DRAFT_CHANGED") {
         setUnknown(false);
         draft.conflict();
@@ -561,9 +572,14 @@ export function TgComposeView({
     const mb = wa?.MainButton;
     if (!mb || !active) return;
     const onClick = () => void sendRef.current();
-    mb.setText(t("tg_app.send_btn", { defaultValue: "发送邮件" }));
+    mb.setText(
+      expired
+        ? t("tg_app.mini_session_expired")
+        : t("tg_app.send_btn", { defaultValue: "发送邮件" }),
+    );
     if (disabled) {
-      mb.showProgress?.(false);
+      if (expired) mb.hideProgress?.();
+      else mb.showProgress?.(false);
       mb.disable?.();
     } else {
       mb.hideProgress?.();
@@ -576,10 +592,14 @@ export function TgComposeView({
       mb.hideProgress?.();
       mb.hide();
     };
-  }, [disabled, active, t]);
+  }, [disabled, active, expired, t]);
 
   const showDraft =
-    hasInput && !unknown && !recoveredReceipt && draft.status !== "empty";
+    hasInput &&
+    !expired &&
+    !unknown &&
+    !recoveredReceipt &&
+    draft.status !== "empty";
   const shortStatus =
     draft.status === "saved"
       ? t("tg_app.draft_saved", { defaultValue: "草稿已自动保存" })
@@ -614,7 +634,9 @@ export function TgComposeView({
           role="status"
           className="min-w-0 flex-1 text-[11px] leading-4 text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
         >
-          {showDraft && shortStatus}
+          {expired
+            ? t("tg_app.mini_session_expired")
+            : showDraft && shortStatus}
         </span>
         {(to || cc || bcc || subject || body || attachments.length > 0) && (
           <Button
@@ -843,6 +865,17 @@ export function TgComposeView({
         )}
       </div>
 
+      {expired && (
+        <div
+          role="alert"
+          className="space-y-1 rounded-lg bg-destructive/10 px-3 py-2 text-xs leading-5 text-destructive"
+        >
+          {!draft.savedCurrent && (
+            <p className="font-semibold">{t("tg_app.mini_session_copy")}</p>
+          )}
+          <p>{t("tg_app.mini_session_review")}</p>
+        </div>
+      )}
       {showDraft && !shortStatus && (
         <div
           role="status"
@@ -932,7 +965,7 @@ export function TgComposeView({
         )}
       </div>
 
-      {statusMsg && (
+      {!expired && statusMsg && (
         <div
           className={`rounded-xl px-3 py-2 text-xs ${
             statusMsg.kind === "ok"
@@ -944,7 +977,16 @@ export function TgComposeView({
         </div>
       )}
 
-      {reviewPrompt && (
+      {!expired &&
+        reviewPrompt &&
+        !recoveredReceipt &&
+        !unknown &&
+        !statusMsg && (
+          <p role="status" className="rounded-xl bg-muted px-3 py-2 text-xs">
+            {t("tg_app.mini_recent")}
+          </p>
+        )}
+      {!expired && reviewPrompt && (
         <label className="flex items-center gap-2 rounded-lg border p-3 text-sm">
           <input
             type="checkbox"
@@ -968,11 +1010,13 @@ export function TgComposeView({
           }}
         >
           <Send className="mr-1.5 h-4 w-4" />
-          {sending
-            ? t("tg_app.sending", { defaultValue: "发送中..." })
-            : reviewPrompt && !unknown
-              ? t("tg_app.mini_send_new")
-              : t("tg_app.send_btn", { defaultValue: "发送邮件" })}
+          {expired
+            ? t("tg_app.mini_session_expired")
+            : sending
+              ? t("tg_app.sending", { defaultValue: "发送中..." })
+              : reviewPrompt && !unknown
+                ? t("tg_app.mini_send_new")
+                : t("tg_app.send_btn", { defaultValue: "发送邮件" })}
         </Button>
       )}
     </div>

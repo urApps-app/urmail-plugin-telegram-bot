@@ -15,6 +15,7 @@ type DraftState =
   | "incomplete"
   | "local"
   | "error"
+  | "expired"
   | "conflict";
 
 // An editor belongs to one mailbox for its entire lifetime. Serialize writes:
@@ -46,6 +47,11 @@ export function useTgDraft(
     setStatus("conflict");
   }, []);
 
+  const expire = useCallback(() => {
+    locked.current = true;
+    setStatus("expired");
+  }, []);
+
   const save = useCallback(
     async (target: TgOutgoing) => {
       while (saving.current) await saving.current;
@@ -72,7 +78,8 @@ export function useTgDraft(
             previous.current = attempt.payload;
             pending.current = null;
           } catch (e) {
-            if (
+            if (e instanceof ApiRequestError && e.status === 401) expire();
+            else if (
               e instanceof ApiRequestError &&
               (e.code === "DRAFT_CHANGED" ||
                 (e.status === 404 && version.current))
@@ -98,7 +105,7 @@ export function useTgDraft(
       saving.current = attempt;
       await attempt;
     },
-    [mailboxId, conflict, linkId],
+    [mailboxId, conflict, expire, linkId],
   );
 
   useEffect(() => {
@@ -141,7 +148,10 @@ export function useTgDraft(
   return {
     status:
       status === "saved" && payload !== previous.current ? "editing" : status,
+    savedCurrent:
+      !!version.current && previous.current === payload && !pending.current,
     beforeSend,
+    expire,
     conflict,
     version,
     retry: () => setRetry((n) => n + 1),

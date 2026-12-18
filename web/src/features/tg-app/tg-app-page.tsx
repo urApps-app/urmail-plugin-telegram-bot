@@ -79,6 +79,7 @@ import {
   getFolderUnread,
   isArchiveFolder,
   isDraftsFolder,
+  isSentOrDraftsFolder,
   isSpamFolder,
   TG_SAFE_BOTTOM,
   TG_SAFE_TOP,
@@ -87,6 +88,26 @@ import {
 type ActiveTab = "inbox" | "compose" | "ops" | "settings";
 
 const PAGE_SIZE = 25;
+
+function inFlight(row: QueuedMail) {
+  return ["pending", "preparing", "submitting"].includes(row.status);
+}
+
+function recentSend(row: QueuedMail) {
+  if (row.status !== "sent") return false;
+  const age =
+    Date.parse(row.server_time) - Date.parse(row.sent_at || row.send_at);
+  return !Number.isFinite(age) || age < 300_000;
+}
+
+function requiresQueueReview(rows: QueuedMail[]) {
+  return rows.some(
+    (row) =>
+      !row ||
+      !["sent", "cancelled", "failed"].includes(row.status) ||
+      recentSend(row),
+  );
+}
 
 interface MailSubmission {
   row: QueuedMail;
@@ -1621,10 +1642,189 @@ export function TgAppPage() {
     }
   };
 
-  // Time drives presentation only. Reopening the app reads the durable queue.
-  const polling = submissions.some((x) =>
-    ["pending", "preparing", "submitting"].includes(x.row.status),
+  // Only an existing warning can be cleared by an editor recheck. A local
+  // acknowledged send sets false and must not warn on the next new message.
+  const reviewMailbox = editor?.mailboxId ?? defaultSender;
+  const reviewLink =
+    activeTab === "compose" &&
+    !showBindForm &&
+    reviewQueue[reviewMailbox] === true
+      ? senders.find((b) => b.mailbox_id === reviewMailbox)?.id
+      : undefined;
+  const queueReads = useRef(new Map<number, number>());
+  const readSerial = useRef(0);
+  useEffect(() => {
+    if (!reviewLink) return;
+    let active = true;
+    const serial = queueReads.current.get(reviewMailbox);
+    void listQueuedMail(reviewMailbox, reviewLink)
+      .then(({ items }) => {
+        if (
+          !active ||
+          serial !== queueReads.current.get(reviewMailbox) ||
+          !Array.isArray(items) ||
+          requiresQueueReview(items)
+        )
+          return;
+        setReviewQueue((prev) =>
+          prev[reviewMailbox] === true
+            ? { ...prev, [reviewMailbox]: false }
+            : prev,
+        );
+      })
+      .catch(() => {
+        /* Keep the warning if the queue cannot be verified. */
+      });
+    return () => {
+      active = false;
+    };
+  }, [editor?.nonce, reviewLink, reviewMailbox]);
+
+  // Only an observed transition can invalidate a visible mailbox page.
+  // Keep the current rows and filter inputs until both reads are confirmed.
+  const previousQueue = useRef<MailSubmission[]>([]);
+  const sentRefresh = useRef(0);
+  const followUp = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      sentRefresh.current++;
+      window.clearTimeout(followUp.current);
+    },
+    [
+      activeTab,
+      activeMailboxId,
+      folder,
+      selectedRef,
+      showBindForm,
+      appliedQuery,
+      unreadOnly,
+      starredOnly,
+    ],
   );
+  useEffect(() => {
+    const previous = previousQueue.current;
+    previousQueue.current = submissions;
+    if (
+      previous === submissions ||
+      activeTab !== "inbox" ||
+      showBindForm ||
+      selectedRef ||
+      activeMailboxId <= 0 ||
+      listLoading ||
+      loadingMore ||
+      !isSentOrDraftsFolder(folder, folders)
+    )
+      return;
+    const sent = submissions.filter(
+      ({ row, mailboxId }) =>
+        mailboxId === activeMailboxId &&
+        row.status === "sent" &&
+        previous.some(
+          (old) =>
+            old.mailboxId === mailboxId &&
+            old.row.id === row.id &&
+            old.row.key === row.key &&
+            inFlight(old.row),
+        ),
+    );
+    if (!sent.length) return;
+    const serial = ++sentRefresh.current;
+    const pageRequest = inboxReqRef.current;
+    const folderRequest = foldersReqRef.current;
+    const detailRequest = detailReqRef.current;
+    const refresh = async (snapshot: TgMessageItem[], retry: boolean) => {
+      const current = () =>
+        serial === sentRefresh.current &&
+        pageRequest === inboxReqRef.current &&
+        folderRequest === foldersReqRef.current &&
+        detailRequest === detailReqRef.current &&
+        messagesRef.current === snapshot;
+      if (!current()) return;
+      // The single-folder API caps a page at 100. Never truncate deeper pages.
+      const page =
+        snapshot.length > 100
+          ? null
+          : listTgMessages(activeMailboxId, {
+              folder,
+              q: appliedQuery,
+              unread_only: unreadOnly,
+              starred_only: starredOnly,
+              limit: Math.max(PAGE_SIZE, snapshot.length),
+            });
+      try {
+        const [meta, res] = await Promise.all([
+          listTgFolders(activeMailboxId),
+          page,
+        ]);
+        if (!current()) return;
+        if (Array.isArray(meta.folders)) setFolders(meta.folders);
+        if (
+          !res ||
+          !Array.isArray(res.messages) ||
+          (res.mailbox_id !== undefined &&
+            res.mailbox_id !== activeMailboxId) ||
+          (res.folder !== undefined && res.folder !== folder)
+        )
+          return;
+        const next = res.messages.map((m) => ({
+          ...m,
+          folder: m.folder ?? folder,
+          mailbox_id: m.mailbox_id ?? activeMailboxId,
+        }));
+        if (
+          next.some(
+            (m) => m.mailbox_id !== activeMailboxId || m.folder !== folder,
+          )
+        )
+          return;
+        setMessages(next);
+        setTotal(res.total ?? next.length);
+        setHasMore(Boolean(res.has_more));
+        // SMTP acceptance can precede the Sent APPEND and removal of the
+        // submitted draft. Read once more without ever deleting local rows.
+        if (
+          retry &&
+          sent.some(
+            ({ row }) =>
+              row.sent_copy_state === "pending" ||
+              row.sent_copy_state === "unknown" ||
+              (row.draft_folder === folder &&
+                next.some(
+                  (m) =>
+                    m.uid === row.draft_uid &&
+                    m.uid_validity ===
+                      (row.draft_uid_validity ?? row.draft_uidvalidity),
+                )),
+          )
+        ) {
+          window.clearTimeout(followUp.current);
+          followUp.current = window.setTimeout(
+            () => void refresh(next, false),
+            2500,
+          );
+        }
+      } catch {
+        /* Keep the current list on a failed background read. */
+      }
+    };
+    void refresh(messagesRef.current, true);
+  }, [
+    submissions,
+    activeTab,
+    activeMailboxId,
+    folder,
+    folders,
+    selectedRef,
+    showBindForm,
+    listLoading,
+    loadingMore,
+    appliedQuery,
+    unreadOnly,
+    starredOnly,
+  ]);
+
+  // Time drives presentation only. Reopening the app reads the durable queue.
+  const polling = submissions.some((x) => inFlight(x.row));
   useEffect(() => {
     if (bootState !== "ready") return;
     let active = true;
@@ -1639,30 +1839,22 @@ export function TgAppPage() {
         )
           continue;
         try {
+          const serial = ++readSerial.current;
           const response = await listQueuedMail(b.mailbox_id, b.id);
           if (!active) return;
-          const rows = response.items ?? [];
-          const recent = (row: QueuedMail) =>
-            row.status === "sent" &&
-            Date.parse(row.server_time) -
-              Date.parse(row.sent_at || row.send_at) <
-              300_000;
+          if (
+            serial < (queueReads.current.get(b.mailbox_id) ?? 0) ||
+            !Array.isArray(response.items)
+          )
+            continue;
+          queueReads.current.set(b.mailbox_id, serial);
+          const rows = response.items;
           setReviewQueue((prev) =>
             prev[b.mailbox_id] !== undefined
               ? prev
               : {
                   ...prev,
-                  [b.mailbox_id]: rows.some(
-                    (row) =>
-                      recent(row) ||
-                      [
-                        "pending",
-                        "preparing",
-                        "submitting",
-                        "uncertain",
-                        "held",
-                      ].includes(row.status),
-                  ),
+                  [b.mailbox_id]: requiresQueueReview(rows),
                 },
           );
           setSubmissions((prev) => {
@@ -1678,7 +1870,7 @@ export function TgAppPage() {
                 row.status === "cancelled" ||
                 hiddenReceipts.current.get(row.id) === row.status ||
                 (!previous &&
-                  !recent(row) &&
+                  !recentSend(row) &&
                   !(
                     row.status === "sent" && row.sent_copy_state === "failed"
                   ) &&

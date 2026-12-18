@@ -1604,7 +1604,11 @@ describe("TgAppPage", () => {
           method: init?.method ?? "GET",
         };
         calls.push(call);
-        if (path === "/me") {
+        if (
+          path === "/me" ||
+          (path === "/auth" &&
+            calls.filter((c) => c.path === "/auth").length > 1)
+        ) {
           const override = reply(call);
           if (override) return override;
         }
@@ -1681,6 +1685,7 @@ describe("TgAppPage", () => {
         write ? [{ folder: "INBOX", action: "read", uid_validity: 7 }] : [],
       );
       expect(!!screen.queryByRole("button", { name: "标为未读" })).toBe(write);
+      expect(!!screen.queryByRole("button", { name: "垃圾" })).toBe(write);
       expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "返回" }));
       expect(
@@ -1903,6 +1908,324 @@ describe("TgAppPage", () => {
     expect(select.value).toBe("inherit");
     expect(screen.getByText("tg_app.auto_summary_enabled")).toBeTruthy();
   });
+  const waitForInitialQueue = async (calls: MailCall[]) => {
+    // The second binding is queried only after the first review has finished.
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.path === "/mailboxes/52/send-queue" && c.body.action === "list",
+        ),
+      ).toBe(true),
+    );
+  };
+  function receipt(status: string, age = 0) {
+    return Response.json({
+      items: [
+        {
+          id: 701,
+          key: "receipt",
+          status,
+          send_at: new Date(1_000_000).toISOString(),
+          server_time: new Date(1_000_000 + age).toISOString(),
+        },
+      ],
+    });
+  }
+  it("clears a stale warning only after a fresh, successful queue check on re-entry", async () => {
+    let answer: () => Response | Promise<Response> = () => receipt("sent");
+    const calls = mailboxFixture(access, (c) => {
+      if (c.path === "/mailboxes/51/send-queue" && c.body.action === "list")
+        return answer();
+      if (c.path.endsWith("/drafts"))
+        return Response.json({ uid: 2, uid_validity: 4, draft_version: "v1" });
+    });
+    await screen.findByText("邮件已发送");
+    const compose = screen.getByRole("button", { name: "写邮件" });
+    const inbox = screen.getByRole("navigation").querySelector("button")!;
+    fireEvent.click(compose);
+    fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+      target: { value: "a@example.org" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("输入邮件正文..."), {
+      target: { value: "pending" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+    const warning = () => screen.queryByText("tg_app.mini_recent");
+    expect(warning()).toBeTruthy();
+    const reenter = async () => {
+      fireEvent.click(inbox);
+      await act(async () => {
+        fireEvent.click(compose);
+      });
+    };
+    let resolve!: (value: Response) => void;
+    answer = () =>
+      new Promise((r) => {
+        resolve = r;
+      });
+    await reenter();
+    for (const next of [
+      () => receipt("held"),
+      () => Response.json({}, { status: 503 }),
+      () => Response.json({}),
+      () => receipt("sent", 299999),
+    ]) {
+      answer = next;
+      await reenter();
+      expect(warning()).toBeTruthy();
+    }
+    await act(async () => resolve(receipt("sent", 300000)));
+    expect(warning()).toBeTruthy();
+    answer = () => receipt("sent", 300000);
+    await reenter();
+    expect(warning()).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "发送邮件" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(calls.filter((c) => c.body.action === "submit")).toHaveLength(0);
+    const reads = calls.filter((c) => c.body.action === "list").length;
+    await reenter();
+    expect(calls.filter((c) => c.body.action === "list")).toHaveLength(reads);
+  });
+  it.each([
+    ["Drafts", "草稿", "pending"],
+    ["Sent", "已发送", "submitting"],
+  ])(
+    "refreshes visible %s once on sent and preserves the search input",
+    async (folder, label, initial) => {
+      let status = initial;
+      const calls = mailboxFixture(access, (c) => {
+        if (c.path === "/mailboxes/51/send-queue") return receipt(status);
+        if (c.path.endsWith("/folders"))
+          return Response.json({
+            folders: [
+              { name: "INBOX" },
+              { name: folder, unread: status === "sent" ? 0 : 1 },
+            ],
+          });
+        if (c.query.get("folder") === folder && c.path.endsWith("/messages"))
+          return Response.json({
+            messages: [
+              {
+                uid: 11,
+                uid_validity: 8,
+                subject: status === "sent" ? "New result" : "Before delivery",
+                from: "fixture@example.org",
+              },
+            ],
+          });
+      });
+      fireEvent.click(await screen.findByText(label));
+      await screen.findByText("Before delivery");
+      fireEvent.change(screen.getByPlaceholderText(/搜索主题/), {
+        target: { value: "not submitted" },
+      });
+      status = "sent";
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await screen.findByText("New result");
+      expect(screen.getByRole("button", { name: label })).toBeTruthy();
+      expect(screen.getByDisplayValue("not submitted")).toBeTruthy();
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      const lists = calls.filter(
+        (c) => c.query.get("folder") === folder && c.path.endsWith("/messages"),
+      );
+      expect(lists).toHaveLength(2);
+      expect(lists[1].query.has("q")).toBe(false);
+      expect(calls.filter((c) => c.path.endsWith("/folders"))).toHaveLength(2);
+    },
+  );
+  it.each(["failed", "cancelled", "sent"])(
+    "keeps drafts for %s without an active-to-sent transition",
+    async (final) => {
+      let status = final === "sent" ? "sent" : "preparing";
+      const calls = mailboxFixture(access, (c) => {
+        if (c.path === "/mailboxes/51/send-queue") return receipt(status);
+        if (c.query.get("folder") === "Drafts")
+          return Response.json({
+            messages: [
+              {
+                uid: 11,
+                uid_validity: 8,
+                subject: "Retained draft",
+                from: "fixture@example.org",
+              },
+            ],
+          });
+      });
+      fireEvent.click(await screen.findByText("草稿"));
+      await screen.findByText("Retained draft");
+      status = final;
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(screen.getByText("Retained draft")).toBeTruthy();
+      expect(
+        calls.filter((c) => c.query.get("folder") === "Drafts"),
+      ).toHaveLength(1);
+    },
+  );
+  const unauthorized = () =>
+    Response.json({ error: "TOKEN_EXPIRED" }, { status: 401 });
+
+  it("keeps the saved draft and original key when queue submission and reauthentication expire", async () => {
+    sdkMocks.getTelegramWebApp.mockReturnValue({ initData: "stale" });
+    const calls = mailboxFixture(
+      access,
+      (c) => {
+        if (c.path === "/auth" || c.body.action === "submit")
+          return unauthorized();
+        if (c.path === "/mailboxes/51/send-queue" && c.body.action === "list") {
+          const now = new Date().toISOString();
+          return Response.json({
+            items: [
+              {
+                id: 11,
+                key: "recent",
+                status: "sent",
+                send_at: now,
+                server_time: now,
+              },
+            ],
+          });
+        }
+        if (c.path.endsWith("/drafts"))
+          return Response.json({
+            uid: 41,
+            uid_validity: 7,
+            draft_version: "v1",
+          });
+      },
+      { id: 961 },
+    );
+    await screen.findByText("邮件已发送");
+    const compose = screen.getByRole("button", { name: "写邮件" });
+    fireEvent.click(compose);
+    fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+      target: { value: "friend@example.org" },
+    });
+    const body = screen.getByPlaceholderText("输入邮件正文...");
+    fireEvent.change(body, { target: { value: "saved content" } });
+    await screen.findByText("草稿已自动保存");
+    fireEvent.click(screen.getByRole("navigation").querySelector("button")!);
+    fireEvent.click(compose);
+    fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: "tg_app.mini_verified" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "tg_app.mini_send_new" }),
+    );
+    await screen.findByText("tg_app.mini_session_review");
+    expect(screen.queryByText("tg_app.mini_session_copy")).toBeNull();
+    expect(screen.queryByText(/未确认入队/)).toBeNull();
+    expect(screen.getByDisplayValue("saved content")).toBe(body);
+    const submit = calls.find((c) => c.body.action === "submit")!;
+    expect(submit.body).toMatchObject({
+      draft_uid: 41,
+      draft_uid_validity: 7,
+      draft_version: "v1",
+    });
+    expect(localStorage.getItem("tg_queue_v1_51_961")).toBe(submit.body.key);
+    expect(calls.filter((c) => c.path === "/auth")).toHaveLength(2);
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "tg_app.mini_session_expired",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    fireEvent.change(body, { target: { value: "keep this copy" } });
+    await screen.findByText("tg_app.mini_session_copy");
+    fireEvent.keyDown(body, { ctrlKey: true, key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "tg_app.mini_close" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "tg_app.mini_keep" }),
+    );
+    fireEvent.click(screen.getByRole("navigation").querySelector("button")!);
+    fireEvent.click(compose);
+    expect(screen.getByDisplayValue("keep this copy")).toBe(body);
+    expect(calls.filter((c) => c.body.action === "submit")).toHaveLength(1);
+    expect(calls.filter((c) => c.path.includes("/drafts"))).toHaveLength(1);
+  });
+
+  it.each(["autosave", "submit", "query"])(
+    "warns to copy unconfirmed edits after an expired %s",
+    async (step) => {
+      const id = { autosave: 962, submit: 963, query: 964 }[step]!;
+      if (step === "query")
+        localStorage.setItem("tg_queue_v1_51_" + id, "outstanding");
+      const calls = mailboxFixture(
+        step === "autosave" ? access : ["mail:send"],
+        (c) => {
+          if (c.path.endsWith("/drafts") || c.body.action === step)
+            return unauthorized();
+        },
+        { id },
+      );
+      await waitForInitialQueue(calls);
+      fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+      fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+        target: { value: "friend@example.org" },
+      });
+      const body = screen.getByPlaceholderText("输入邮件正文...");
+      fireEvent.change(body, { target: { value: "copy before closing" } });
+      if (step !== "autosave")
+        fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+      await screen.findByText("tg_app.mini_session_copy");
+      expect(screen.getByText("tg_app.mini_session_review")).toBeTruthy();
+      expect(screen.getByDisplayValue("copy before closing")).toBe(body);
+      expect(screen.queryByText("tg_app.mini_retry")).toBeNull();
+      expect(calls.filter((c) => c.body.action === "submit")).toHaveLength(
+        step === "submit" ? 1 : 0,
+      );
+    },
+  );
+
+  it("still accepts a receipt after a successful refresh with the same key", async () => {
+    sdkMocks.getTelegramWebApp.mockReturnValue({ initData: "valid" });
+    let first = true;
+    const calls = mailboxFixture(
+      ["mail:send"],
+      (c) => {
+        if (c.body.action !== "submit") return;
+        if (first) {
+          first = false;
+          return unauthorized();
+        }
+        const now = new Date().toISOString();
+        return Response.json({
+          key: c.body.key,
+          id: 42,
+          status: "sent",
+          send_at: now,
+          server_time: now,
+        });
+      },
+      { id: 965 },
+    );
+    await waitForInitialQueue(calls);
+    fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
+      target: { value: "friend@example.org" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("输入邮件正文..."), {
+      target: { value: "refresh ok" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
+    await screen.findByText("邮件已发送");
+    const keys = calls
+      .filter((c) => c.body.action === "submit")
+      .map((c) => c.body.key);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(screen.queryByText("tg_app.mini_session_review")).toBeNull();
+  });
   it("keeps draft progress in the heading and recovery details after the fields", async () => {
     mailboxFixture(access, (c) => {
       if (c.path.endsWith("/drafts"))
@@ -1997,13 +2320,19 @@ describe("TgAppPage", () => {
   });
   it("retains a later editor while an earlier submit finishes", async () => {
     let resolve!: (r: Response) => void;
-    const calls = mailboxFixture(access, (c) =>
-      c.body.action === "submit"
-        ? new Promise((r) => {
-            resolve = r;
-          })
-        : undefined,
-    );
+    const calls = mailboxFixture(access, (c) => {
+      if (c.path.endsWith("/drafts"))
+        return Response.json({
+          uid: 17,
+          uid_validity: 12,
+          draft_version: "v1",
+        });
+      if (c.body.action === "submit")
+        return new Promise((r) => {
+          resolve = r;
+        });
+    });
+    await waitForInitialQueue(calls);
     fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
     fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
       target: { value: "a@example.org" },

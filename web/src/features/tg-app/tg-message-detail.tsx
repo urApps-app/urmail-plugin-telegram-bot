@@ -558,7 +558,7 @@ export function TgMessageDetailView({
                   {t("tg_app.mini_authorize")}
                 </button>
               )}
-              {canSpam && (
+              {canWrite && canSpam && (
                 <Button
                   type="button"
                   size="sm"
