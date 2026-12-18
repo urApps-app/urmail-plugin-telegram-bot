@@ -578,6 +578,15 @@ export function TgComposeView({
     };
   }, [disabled, active, t]);
 
+  const showDraft =
+    hasInput && !unknown && !recoveredReceipt && draft.status !== "empty";
+  const shortStatus =
+    draft.status === "saved"
+      ? t("tg_app.draft_saved", { defaultValue: "草稿已自动保存" })
+      : draft.status === "editing" || draft.status === "saving"
+        ? t("tg_app.mini_draft_" + draft.status)
+        : null;
+
   const hasNativeMainButton = Boolean(getTelegramWebApp()?.MainButton);
 
   return (
@@ -596,23 +605,23 @@ export function TgComposeView({
       inert={sending || loadingDraft}
       className={`space-y-3 p-3 ${hasNativeMainButton ? "pb-6" : "pb-24"}`}
     >
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold">
-            {t("tg_app.compose_title", { defaultValue: "撰写邮件" })}
-          </h2>
-          {draft.status === "saved" && !unknown && !recoveredReceipt && (
-            <span className="text-[11px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
-              {t("tg_app.draft_saved", { defaultValue: "草稿已自动保存" })}
-            </span>
-          )}
-        </div>
+      {/* Keep the editor fields stationary while draft status changes. */}
+      <div className="flex min-h-8 items-center gap-2">
+        <h2 className="shrink-0 text-sm font-semibold">
+          {t("tg_app.compose_title", { defaultValue: "撰写邮件" })}
+        </h2>
+        <span
+          role="status"
+          className="min-w-0 flex-1 text-[11px] leading-4 text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]"
+        >
+          {showDraft && shortStatus}
+        </span>
         {(to || cc || bcc || subject || body || attachments.length > 0) && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-7 rounded-lg px-2 text-xs text-muted-foreground"
+            className="h-8 shrink-0 rounded-lg px-2 text-xs text-muted-foreground"
             disabled={readingFiles || draft.status === "saving"}
             onClick={() => {
               if (
@@ -644,47 +653,6 @@ export function TgComposeView({
           </Button>
         </div>
       )}
-      {hasInput &&
-        !unknown &&
-        !recoveredReceipt &&
-        draft.status !== "empty" &&
-        draft.status !== "saved" && (
-          <div
-            role="status"
-            className="space-y-2 rounded-lg bg-muted px-3 py-2 text-xs leading-5"
-          >
-            <p>{t("tg_app.mini_draft_" + draft.status)}</p>
-            {draft.status === "error" && (
-              <Button type="button" size="sm" onClick={draft.retry}>
-                {t("tg_app.mini_retry")}
-              </Button>
-            )}
-            {draft.status === "conflict" && (
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    setUnknown(false);
-                    draft.saveCopy();
-                  }}
-                >
-                  {t("tg_app.mini_save_copy")}
-                </Button>
-                {draft.version.current && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void reloadLatest()}
-                  >
-                    {t("tg_app.mini_latest")}
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
       <div className="space-y-2.5 rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-3.5">
         {bindings.length > 1 && (
           <div className="flex items-center gap-2 border-b border-border/50 pb-2">
@@ -874,6 +842,44 @@ export function TgComposeView({
           </div>
         )}
       </div>
+
+      {showDraft && !shortStatus && (
+        <div
+          role="status"
+          className="space-y-2 rounded-lg bg-muted px-3 py-2 text-xs leading-5"
+        >
+          <p>{t("tg_app.mini_draft_" + draft.status)}</p>
+          {draft.status === "error" && (
+            <Button type="button" size="sm" onClick={draft.retry}>
+              {t("tg_app.mini_retry")}
+            </Button>
+          )}
+          {draft.status === "conflict" && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setUnknown(false);
+                  draft.saveCopy();
+                }}
+              >
+                {t("tg_app.mini_save_copy")}
+              </Button>
+              {draft.version.current && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void reloadLatest()}
+                >
+                  {t("tg_app.mini_latest")}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Attachment picker + chips */}
       <div className="space-y-2">

@@ -247,6 +247,8 @@ export function TgAppPage() {
   const [mailboxPrefsById, setMailboxPrefsById] = useState<
     Record<number, TgMailboxPreferences>
   >({});
+  const receiptList = useRef<HTMLDivElement>(null);
+  const revealReceipt = useRef(false);
   const hiddenReceipts = useRef(new Map<number, string>());
   const [submissions, setSubmissions] = useState<MailSubmission[]>([]);
   const [now, setNow] = useState(Date.now);
@@ -1445,6 +1447,22 @@ export function TgAppPage() {
     }
   };
 
+  // Reveal Undo after leaving a scrolled composer. Late responses must not
+  // move another open editor or interrupt a reader who changed tabs.
+  useEffect(() => {
+    if (!revealReceipt.current) return;
+    revealReceipt.current = false;
+    if (
+      activeTab !== "inbox" ||
+      selectedRef ||
+      showBindForm ||
+      !receiptList.current
+    )
+      return;
+    receiptList.current.scrollTop = 0;
+    receiptList.current.scrollIntoView?.({ block: "start" });
+  }, [activeTab, selectedRef, showBindForm, submissions]);
+
   const handleQueueSend = (
     nonce: number,
     pending: PendingTgSend,
@@ -1461,6 +1479,13 @@ export function TgAppPage() {
       ...prev.filter((x) => x.row.id !== row.id),
     ]);
     if (!recovered) {
+      const view = currentView.current;
+      if (
+        view.activeTab === "compose" &&
+        view.editor === nonce &&
+        !view.showBindForm
+      )
+        revealReceipt.current = true;
       closeEditor(nonce);
       setReviewQueue((prev) => ({ ...prev, [pending.mailboxId]: false }));
     }
@@ -1810,8 +1835,9 @@ export function TgAppPage() {
 
         {submissions.length > 0 && (
           <div
-            style={{ top: `calc(0.75rem + ${TG_SAFE_TOP})` }}
-            className="fixed left-1/2 z-50 flex max-h-[30vh] w-[94%] max-w-md -translate-x-1/2 flex-col gap-1 overflow-y-auto"
+            ref={receiptList}
+            style={{ scrollMarginTop: TG_SAFE_TOP }}
+            className={`mx-auto flex max-h-[30vh] w-full max-w-xl shrink-0 flex-col gap-1 overflow-y-auto px-3 py-2 ${activeTab === "compose" ? "order-last" : ""}`}
           >
             {submissions.map((item) => {
               const remaining = Math.max(
@@ -1843,7 +1869,7 @@ export function TgAppPage() {
               return (
                 <div
                   key={item.row.id}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-foreground/95 px-4 py-2 text-xs text-background shadow"
+                  className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-foreground/95 px-3 py-1 text-xs text-background"
                 >
                   <span className="truncate">
                     {item.restoreSeed?.subject ||
@@ -1856,7 +1882,7 @@ export function TgAppPage() {
                   {undo ? (
                     <button
                       type="button"
-                      className="rounded-full bg-primary px-3 py-2 text-primary-foreground"
+                      className="shrink-0 rounded-full bg-primary px-3 py-2 text-primary-foreground"
                       onClick={() => void handleUndoSend(item)}
                     >
                       {t("tg_app.undo_send_btn", { defaultValue: "撤销" })}
@@ -1867,7 +1893,7 @@ export function TgAppPage() {
                       aria-label={t("tg_app.queue_hide", {
                         defaultValue: "隐藏状态",
                       })}
-                      className="p-2"
+                      className="shrink-0 p-2"
                       onClick={() => {
                         hiddenReceipts.current.set(
                           item.row.id,

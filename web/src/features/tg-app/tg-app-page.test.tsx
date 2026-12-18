@@ -1729,6 +1729,57 @@ describe("TgAppPage", () => {
       history.replaceState(null, "", "/");
     }
   });
+  it("keeps draft progress in the heading and recovery details after the fields", async () => {
+    mailboxFixture(access, (c) => {
+      if (c.path.endsWith("/drafts"))
+        return Response.json({ uid: 1, uid_validity: 7, draft_version: "v1" });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    const header = screen.getByRole("heading", {
+      name: "撰写邮件",
+    }).parentElement!;
+    const progress = header.querySelector('[role="status"]');
+    expect(progress?.textContent).toBe("");
+    const to = screen.getByPlaceholderText("alice@example.com");
+    const body = screen.getByPlaceholderText("输入邮件正文...");
+    to.focus();
+    fireEvent.change(to, { target: { value: "a" } });
+    const warning = await screen.findByText("tg_app.mini_draft_incomplete");
+    expect(
+      body.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.change(to, { target: { value: "a@example.org" } });
+    expect(progress?.textContent).toBe("tg_app.mini_draft_editing");
+    expect(await screen.findByText("草稿已自动保存")).toBe(progress);
+    expect(document.activeElement).toBe(to);
+  });
+
+  it("keeps the editor interactive when a sent receipt is present and dismissed", async () => {
+    mailboxFixture(access, (c) => {
+      if (c.path === "/mailboxes/51/send-queue" && c.body.action === "list") {
+        const now = new Date().toISOString();
+        return Response.json({
+          items: [
+            {
+              id: 771,
+              key: "ok",
+              status: "sent",
+              send_at: now,
+              server_time: now,
+            },
+          ],
+        });
+      }
+    });
+    await screen.findByText("邮件已发送");
+    fireEvent.click(screen.getByRole("button", { name: "写邮件" }));
+    const subject = screen.getByPlaceholderText("邮件主题");
+    fireEvent.change(subject, { target: { value: "new subject" } });
+    fireEvent.click(screen.getByRole("button", { name: "隐藏状态" }));
+    expect(screen.queryByText("邮件已发送")).toBeNull();
+    expect(screen.getByDisplayValue("new subject")).toBe(subject);
+  });
+
   it("keeps user edits on a draft conflict and can save a separate copy", async () => {
     let create = 0;
     const calls = mailboxFixture(access, (c) => {
