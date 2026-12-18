@@ -1202,6 +1202,10 @@ func (b *HostAPIBackend) SummarizeMail(ctx context.Context, ref MailRef) (Summar
 	if err := b.requireMailboxPolicy(ctx, ref.TelegramChatID, ref.MailboxID, PolicySummary, ScopeMailRead); err != nil {
 		return SummarizeResult{}, err
 	}
+	return b.summarizeAuthorizedMail(ctx, ref)
+}
+
+func (b *HostAPIBackend) summarizeAuthorizedMail(ctx context.Context, ref MailRef) (SummarizeResult, error) {
 	if !validMailRef(ref) {
 		return SummarizeResult{}, errMailChanged
 	}

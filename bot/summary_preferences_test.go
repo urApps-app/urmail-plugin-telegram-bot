@@ -237,3 +237,76 @@ func TestSummaryPreferencesBindingContract(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestAutomaticSummaryRechecksBindingBeforeRequestAndDelivery(t *testing.T) {
+	for _, phase := range []string{"before", "during"} {
+		for _, change := range []string{"workspace-off", "binding-off", "workspace-muted", "binding-muted", "rebound", "scope", "policy", "filter", "binding-error", "prefs-error"} {
+			t.Run(phase+"/"+change, func(t *testing.T) {
+				p := newChatFixture(t)
+				p.summaryStatus = "completed"
+				p.kv[prefsKey] = []byte(`{"include_ai_summary":true}`)
+				entry := mailboxLinkFixture(12, 42, 7001, true, nil)
+				entry["content_policy"] = "allow_send"
+				prefs := entry["preferences"].(map[string]any)
+				prefs["auto_summary_on_match"] = true
+				reads, calls := 0, 0
+				p.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+					if strings.Contains(req.Path, "/summarize") {
+						calls++
+					}
+					if !strings.HasPrefix(req.Path, "/api/plugin/v1/links") {
+						return p.serve(req)
+					}
+					reads++
+					if (phase == "before" && reads >= 2) || (phase == "during" && calls > 0) {
+						switch change {
+						case "workspace-off":
+							p.kv[prefsKey] = []byte(`{"include_ai_summary":false}`)
+						case "binding-off":
+							prefs["auto_summary_on_match"] = false
+						case "workspace-muted":
+							p.kv[prefsKey] = []byte(`{"notify_new_mail":false,"include_ai_summary":true}`)
+						case "binding-muted":
+							prefs["notify_enabled"] = false
+						case "rebound":
+							entry["id"] = 13
+						case "scope":
+							entry["delegated_scopes"] = []string{"mail:send"}
+						case "policy":
+							entry["content_policy"] = "notify_only"
+						case "filter":
+							prefs["filters"] = map[string]any{"folders": []string{"Other"}}
+						case "binding-error":
+							return bot.HostAPICallResponse{Status: 503}, nil
+						case "prefs-error":
+							p.failPrefs = true
+						}
+					}
+					return bot.HostAPICallResponse{Status: 200, BodyB64: b64JSON(map[string]any{"links": []any{entry}})}, nil
+				}
+				var d bot.NotificationDelivery
+				d.BindingID, d.ExternalSubject = 12, "7001"
+				d.Notification.TypeID = "mail.received"
+				d.Notification.Params = json.RawMessage(`{"folder":"INBOX","uid":10,"uid_validity":3,"subject":"Topic"}`)
+				err := p.app.DeliverNotification(t.Context(), 42, "mail", d)
+				if (err != nil) != strings.HasSuffix(change, "-error") {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				want := 0
+				if phase == "during" {
+					want = 1
+				}
+				if calls != want {
+					t.Fatalf("summary requests=%d, want %d", calls, want)
+				}
+				if strings.HasSuffix(change, "-off") || change == "policy" {
+					if len(p.httpReqs) != 1 || !strings.Contains(p.last(t), "Topic") || strings.Contains(p.last(t), "Hello") {
+						t.Fatal("expected only the original notification")
+					}
+				} else if len(p.httpReqs) != 0 {
+					t.Fatal("a muted, invalid, or unverified link was notified")
+				}
+			})
+		}
+	}
+}

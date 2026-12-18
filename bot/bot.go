@@ -457,28 +457,14 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 
 	var firstErr error
 	for _, binding := range dc.MailboxBindings {
-		// A link without delegated mail:read must never see mail content in
-		// notifications or auto-summaries (X-de549e05d3).
-		if !HasDelegatedScope(binding.DelegatedScopes, ScopeMailRead) {
-			continue
-		}
-		prefs, e := b.mailboxNotificationPrefs(ctx, binding)
+		prefs, e := b.notificationPrefsForMessage(ctx, dc.Tenant, binding, data, folder)
 		if e != nil {
 			return e
 		}
 		if !prefs.NotifyNewMail {
 			continue
 		}
-		// The per-link content policy can only restrict, never exceed, the
-		// tenant policy (X-8f53a29961).
 		policy := EffectiveBindingPolicy(binding.ContentPolicy, dc.Tenant.ContentPolicy)
-		filter := dc.Tenant.DefaultFilters
-		if len(binding.Filters.Senders) > 0 || len(binding.Filters.Folders) > 0 || len(binding.Filters.RuleIDs) > 0 {
-			filter = binding.Filters
-		}
-		if !filter.Matches(data.From, folder, data.RuleIDs) {
-			continue
-		}
 
 		locale := NormalizeLocale(binding.Locale)
 		msg := msgBundle(locale)
@@ -507,19 +493,47 @@ func (b *Bot) handleMessageReceived(ctx context.Context, botToken string, ev Eve
 			TelegramChatID: binding.TelegramChatID, MailboxID: binding.MailboxID, Folder: folder, UID: data.UID, UIDValidity: data.UIDValidity, MessageID: data.MessageID, Language: locale,
 		}
 		if prefs.IncludeAISummary && policy.AllowsSummary() && validMailRef(ref) {
-			res, e := b.backend.SummarizeMail(ctx, ref)
-			switch {
-			case errors.Is(e, ErrQuotaExceeded):
-				lines = append(lines, "", "<i>"+escHTML(msg.AISummaryQuotaExceed)+"</i>")
-			case e != nil:
-				lines = append(lines, "", "<i>"+escHTML(summaryFailure(e, msg))+"</i>")
-			case summaryWaiting(res):
-				ref.ReadOnly = true
-				lines = append(lines, "", "<i>"+escHTML(summaryWaitingText(res, msg))+"</i>")
-			case strings.TrimSpace(res.Summary) != "":
-				lines = append(lines, "", fmt.Sprintf("<b>%s</b>\n<blockquote>%s</blockquote>", msg.LabelAISummary, escHTML(truncateRunes(strings.TrimSpace(res.Summary), 1200))))
-			default:
-				lines = append(lines, "", escHTML(msg.AISummaryUnavailable))
+			// A previous recipient or the model itself may have taken time. Check
+			// the exact link and both opt-ins before generation and before delivery.
+			recheck := func() error {
+				var err error
+				binding, policy, prefs, err = b.recheckSummaryNotice(ctx, ev, binding, data, folder)
+				return err
+			}
+			if err := recheck(); err != nil {
+				return err
+			}
+			if !prefs.NotifyNewMail {
+				continue
+			}
+			if prefs.IncludeAISummary && policy.AllowsSummary() {
+				summarize := b.backend.SummarizeMail
+				if host, ok := b.backend.(*HostAPIBackend); ok {
+					// The exact-link check replaces the manual action's chat-wide lookup.
+					summarize = host.summarizeAuthorizedMail
+				}
+				res, summaryErr := summarize(ctx, ref)
+				if err := recheck(); err != nil {
+					return err
+				}
+				if !prefs.NotifyNewMail {
+					continue
+				}
+				if prefs.IncludeAISummary && policy.AllowsSummary() {
+					switch {
+					case errors.Is(summaryErr, ErrQuotaExceeded):
+						lines = append(lines, "", "<i>"+escHTML(msg.AISummaryQuotaExceed)+"</i>")
+					case summaryErr != nil:
+						lines = append(lines, "", "<i>"+escHTML(summaryFailure(summaryErr, msg))+"</i>")
+					case summaryWaiting(res):
+						ref.ReadOnly = true
+						lines = append(lines, "", "<i>"+escHTML(summaryWaitingText(res, msg))+"</i>")
+					case strings.TrimSpace(res.Summary) != "":
+						lines = append(lines, "", fmt.Sprintf("<b>%s</b>\n<blockquote>%s</blockquote>", msg.LabelAISummary, escHTML(truncateRunes(strings.TrimSpace(res.Summary), 1200))))
+					default:
+						lines = append(lines, "", escHTML(msg.AISummaryUnavailable))
+					}
+				}
 			}
 		}
 		buttons := b.cardButtons(dc.MiniAppURL, ref, binding, policy, nil, msg)
