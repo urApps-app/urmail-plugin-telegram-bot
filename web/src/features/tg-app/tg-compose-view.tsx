@@ -29,6 +29,7 @@ import {
   listTgContacts,
   enqueueTgMail,
   ChangedSubmissionError,
+  queueFailureKey,
   QueuedMail,
   TgContactItem,
   TgMailboxBinding,
@@ -462,6 +463,11 @@ export function TgComposeView({
       onQueueSend({ mailboxId, payload, restoreSeed }, row, false);
     } catch (error) {
       hapticError();
+      const reason = queueFailureKey(error);
+      if (reason) {
+        setStatusMsg({ kind: "err", text: t(reason) });
+        return;
+      }
       if (error instanceof ChangedSubmissionError) {
         conflict.current = { mailboxId, key: error.key };
         setStatusMsg({

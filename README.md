@@ -2,7 +2,7 @@
 
 Official Telegram Bot plugin (`telegram-bot`) for [urMail](https://github.com/urApps-app/urmail), packaged as a signed `.urplug` WASM + Mini App bundle.
 
-Version 4.5.0 requires urMail `>=2.12.0 <3.0.0` (tested up to 2.12.0), Host ABI 3, and UI contract 2.
+Version 4.5.1 requires urMail `>=2.12.0 <3.0.0` (tested up to 2.13.0), Host ABI 3, and UI contract 2.
 
 ## Features
 
@@ -80,6 +80,11 @@ The Mini App and webhook URLs changed (route namespace migration). After the upd
    `/hooks/telegram/webhook`.
 
 ## Changelog
+
+### 4.5.1
+
+- Show separate messages for confirmed preflight rejection, deferral and unavailability when the core reports the request did not enter the queue. Preserve the draft and the submission key so the next explicit attempt first checks the earlier receipt. Unknown results still require verification. Free-form policy text is never forwarded to the Mini App.
+- Support urMail 2.13.0 while retaining the existing server-managed undo window and delegated mailbox binding checks.
 
 ### 4.5.0
 

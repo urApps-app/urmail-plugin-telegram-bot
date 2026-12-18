@@ -4,6 +4,7 @@ import {
   getTgOpsStatus,
   authenticateMiniApp,
   enqueueTgMail,
+  queueFailureKey,
   setTgToken,
 } from "./tg-app-api";
 
@@ -91,6 +92,42 @@ describe("Mini App API transport", () => {
       message: "Quota full",
     });
   });
+
+  it.each(["QUEUE_REJECTED", "QUEUE_DEFERRED", "QUEUE_CHECK_UNAVAILABLE"])(
+    "preserves the saved draft key after %s",
+    async (code) => {
+      const payload = {
+        to: ["bob@example.com"],
+        subject: "Hello",
+        body: "Message",
+      };
+      const calls: { key: string; action: string }[] = [];
+      globalThis.fetch = vi.fn(async (_input, init) => {
+        const req = JSON.parse(String(init?.body));
+        calls.push(req);
+        if (req.action === "query")
+          return Response.json({ error: "NOT_FOUND" }, { status: 404 });
+        if (calls.length === 1)
+          return Response.json(
+            { error: code },
+            { status: code === "QUEUE_CHECK_UNAVAILABLE" ? 503 : 400 },
+          );
+        return Response.json({
+          id: 7,
+          key: req.key,
+          status: "pending",
+          server_time: "2026-12-18T09:00:00Z",
+          send_at: "2026-12-18T09:00:05Z",
+        });
+      });
+      const reason = await enqueueTgMail(82, payload).catch(queueFailureKey);
+      expect(reason).toBe("tg_app." + code.toLowerCase());
+      expect(calls).toHaveLength(1);
+      await enqueueTgMail(82, payload);
+      expect(calls.map((c) => c.action)).toEqual(["submit", "query", "submit"]);
+      expect(new Set(calls.map((c) => c.key)).size).toBe(1);
+    },
+  );
 
   it("checks an unknown receipt before attempting another submit", async () => {
     const calls: { action: string; key: string }[] = [];

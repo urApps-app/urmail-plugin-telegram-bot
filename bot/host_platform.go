@@ -605,6 +605,11 @@ func (b *HostAPIBackend) doAPI(ctx context.Context, method, path string, reqBody
 			return resp.Status, err
 		}
 	}
+	if strings.HasSuffix(path, "/send-queue") && (resp.Status == 400 || resp.Status == 503) {
+		if reason := queuePreflightFailure(resp.Status, rawResp); reason != "" {
+			return resp.Status, reason
+		}
+	}
 	switch resp.Status {
 	case 409:
 		var result struct {
@@ -1680,4 +1685,38 @@ func (b *HostAPIBackend) QueueMail(ctx context.Context, mailboxID int64, payload
 	var out json.RawMessage
 	status, err := b.doAPI(ctx, "POST", fmt.Sprintf("/api/plugin/v1/mailboxes/%d/send-queue", mailboxID), payload, &out)
 	return out, status, err
+}
+
+// Expose only host-defined failure categories, never the text of a plugin
+// verdict. Missing or inconsistent metadata leaves the outcome unconfirmed.
+type queueFailure string
+
+func (q queueFailure) Error() string { return string(q) }
+func queuePreflightFailure(status int, raw []byte) queueFailure {
+	var response struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				Stage    string `json:"stage"`
+				Category string `json:"category"`
+				Queued   *bool  `json:"queued"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &response) != nil || response.Error.Code != "COMPOSE_HOOK_REJECTED" {
+		return ""
+	}
+	details := response.Error.Details
+	if details.Stage != "preflight" || details.Queued == nil || *details.Queued {
+		return ""
+	}
+	switch {
+	case status == 400 && details.Category == "reject":
+		return "QUEUE_REJECTED"
+	case status == 400 && details.Category == "defer":
+		return "QUEUE_DEFERRED"
+	case status == 503 && details.Category == "unavailable":
+		return "QUEUE_CHECK_UNAVAILABLE"
+	}
+	return ""
 }

@@ -150,8 +150,8 @@ func TestManifest(t *testing.T) {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
 	// The version is owned by manifest.json; web/package.json must follow it.
-	if manifest.Version != "4.5.0" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.5.0")
+	if manifest.Version != "4.5.1" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.5.1")
 	}
 	pkgRaw, err := os.ReadFile(filepath.Join("web", "package.json"))
 	if err != nil {
@@ -190,8 +190,8 @@ func TestManifest(t *testing.T) {
 	if manifest.Compatibility.CoreSDK != "^3.0.0" {
 		t.Errorf("manifest.compatibility.core_sdk = %q, want %q", manifest.Compatibility.CoreSDK, "^3.0.0")
 	}
-	if manifest.Compatibility.TestedUpTo != "2.12.0" {
-		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.12.0")
+	if manifest.Compatibility.TestedUpTo != "2.13.0" {
+		t.Errorf("manifest.compatibility.tested_up_to = %q, want %q", manifest.Compatibility.TestedUpTo, "2.13.0")
 	}
 	if manifest.Icon != "assets/icon.svg" {
 		t.Errorf("manifest.icon = %q, want %q", manifest.Icon, "assets/icon.svg")

@@ -909,3 +909,29 @@ func TestQueueMailDistinguishesChangedSubmissionFromUncertainSave(t *testing.T) 
 		}
 	}
 }
+
+func TestQueuePreflightRequiresExplicitUnqueuedResult(t *testing.T) {
+	plat := newMockHostPlatform()
+	backend := bot.NewHostAPIBackend(plat)
+	for _, tt := range []struct {
+		status             int
+		queued             any
+		category, expected string
+	}{
+		{400, false, "reject", "QUEUE_REJECTED"},
+		{400, false, "defer", "QUEUE_DEFERRED"},
+		{503, false, "unavailable", "QUEUE_CHECK_UNAVAILABLE"},
+		{400, nil, "reject", ""},
+		{400, true, "reject", ""},
+		{503, false, "reject", ""},
+		{400, false, "arbitrary", ""},
+	} {
+		plat.apiHandler = func(req bot.HostAPICallRequest) (bot.HostAPICallResponse, error) {
+			return bot.HostAPICallResponse{Status: tt.status, BodyB64: b64JSON(map[string]any{"error": map[string]any{"code": "COMPOSE_HOOK_REJECTED", "message": "private policy text", "details": map[string]any{"stage": "preflight", "category": tt.category, "queued": tt.queued}}})}, nil
+		}
+		_, status, err := backend.QueueMail(t.Context(), 42, map[string]any{"action": "submit", "key": "queue-review-test"})
+		if err == nil || status != tt.status || tt.expected != "" && err.Error() != tt.expected || tt.expected == "" && strings.HasPrefix(err.Error(), "QUEUE_") {
+			t.Fatalf("unexpected queue classification: %v", tt)
+		}
+	}
+}

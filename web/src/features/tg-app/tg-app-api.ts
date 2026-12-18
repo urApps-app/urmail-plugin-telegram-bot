@@ -728,6 +728,19 @@ export function cancelQueuedMail(mailboxId: number, key: string) {
 // In sandboxed frames storage can be unavailable. Keep the same key for
 // retries within this editor, and recover confirmed submissions via list.
 const outstanding = new Map<number, string>();
+export function queueFailureKey(error: unknown) {
+  if (!(error instanceof ApiRequestError)) return undefined;
+  switch (error.code) {
+    case "QUEUE_REJECTED":
+      return "tg_app.queue_rejected";
+    case "QUEUE_DEFERRED":
+      return "tg_app.queue_deferred";
+    case "QUEUE_CHECK_UNAVAILABLE":
+      return "tg_app.queue_check_unavailable";
+    default:
+      return undefined;
+  }
+}
 export class ChangedSubmissionError extends Error {
   readonly key: string;
   constructor(key: string) {
@@ -855,6 +868,9 @@ export async function enqueueTgMail(
     }
     if (
       err instanceof ApiRequestError &&
+      // A preflight check runs after saving a draft. Reuse its key so an
+      // explicit retry cannot append another copy of the same message.
+      !queueFailureKey(err) &&
       [400, 403, 413, 422].includes(err.status)
     )
       forget();

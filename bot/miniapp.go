@@ -1000,6 +1000,9 @@ func (h *MiniAppHandler) routeMailboxSubpath(ctx context.Context, req PluginHTTP
 				if status < 400 || status > 599 {
 					status = 502
 				}
+				if reason, ok := err.(queueFailure); ok && payload["action"] == "submit" {
+					return jsonResp(status, map[string]string{"error": string(reason)})
+				}
 				if status == 409 && errors.Is(err, errChangedSubmission) {
 					return jsonResp(status, map[string]string{"error": "IDEMPOTENCY_CONFLICT"})
 				}
