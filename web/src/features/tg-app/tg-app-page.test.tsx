@@ -1429,6 +1429,12 @@ describe("TgAppPage", () => {
 
   it("requires confirmation after an edited submission conflicts and rechecks for a late receipt", async () => {
     const calls: string[] = [];
+    const drafts: string[] = [];
+    let releaseList!: () => void;
+    const list = new Promise<void>((resolve) => {
+      releaseList = resolve;
+    });
+    const listStarted = vi.fn();
     globalThis.fetch = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = apiPath(input);
@@ -1447,9 +1453,21 @@ describe("TgAppPage", () => {
               },
             ],
           });
+        if (url.endsWith("/drafts") || url.endsWith("/drafts/9")) {
+          drafts.push(JSON.parse(String(init?.body)).body);
+          return Response.json({
+            uid: 8 + drafts.length,
+            uid_validity: 7,
+            draft_version: "v" + drafts.length,
+          });
+        }
         if (url.includes("/send-queue")) {
           const { action, key } = JSON.parse(String(init?.body));
-          if (action === "list") return Response.json({ items: [] });
+          if (action === "list") {
+            listStarted();
+            await list;
+            return Response.json({ items: [] });
+          }
           calls.push(action);
           if (calls.length === 1)
             return Response.json(
@@ -1480,6 +1498,8 @@ describe("TgAppPage", () => {
     ) as unknown as typeof fetch;
     render(<TgAppPage />);
     fireEvent.click(await screen.findByRole("button", { name: "写邮件" }));
+    await waitFor(() => expect(listStarted).toHaveBeenCalled());
+    await act(async () => releaseList());
     fireEvent.change(screen.getByPlaceholderText("alice@example.com"), {
       target: { value: "friend@example.com" },
     });
@@ -1487,12 +1507,14 @@ describe("TgAppPage", () => {
     const send = () =>
       fireEvent.click(screen.getByRole("button", { name: "发送邮件" }));
     fireEvent.change(body, { target: { value: "initial" } });
+    await screen.findByText("草稿已自动保存");
     send();
     await screen.findByText(/未确认入队/);
     fireEvent.change(body, { target: { value: "edited" } });
     send();
     await screen.findByText(/内容已更改/);
     expect(calls).toEqual(["submit", "query", "submit"]);
+    expect(drafts).toEqual(["initial", "edited"]);
     sdkMocks.confirmTelegramAction.mockResolvedValueOnce(false);
     await act(async () => {
       send();
