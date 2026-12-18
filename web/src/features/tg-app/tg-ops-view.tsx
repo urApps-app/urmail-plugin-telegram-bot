@@ -362,13 +362,19 @@ export function TgOpsView({
       case "queue_pressure":
         return t("tg_app.ops_pressure");
       default:
-        return t("tg_app.ops_alerts");
+        return t(`tg_app.ops_alert.${kind}`, {
+          defaultValue: t("tg_app.ops_alerts"),
+        });
     }
   };
   const firingAlerts = (status?.alerts?.items ?? []).filter(
     (a) => a.state === "firing",
   );
   const firingCount = status?.alerts?.firing_count ?? firingAlerts.length;
+  const resolvedAlerts = (status?.alerts?.items ?? []).filter(
+    (a) => a.state === "resolved",
+  );
+  const resolvedCount = status?.alerts?.resolved_count;
 
   const showDelivery = section === "all" || section === "delivery";
   const showResources = section === "all" || section === "resources";
@@ -616,10 +622,10 @@ export function TgOpsView({
                 {firingAlerts.map((alert) => (
                   <div
                     key={alert.alert_key}
-                    className="flex items-start justify-between gap-2 text-[11px]"
+                    className="flex flex-wrap items-start justify-between gap-2 text-[11px]"
                   >
                     <div className="min-w-0">
-                      <div className="truncate font-medium text-destructive">
+                      <div className="break-words font-medium text-destructive">
                         {alertTitle(alert.kind)}
                       </div>
                       <div className="break-words text-[10px] text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
@@ -649,6 +655,36 @@ export function TgOpsView({
               </div>
             )}
           </div>
+
+          {(resolvedCount ?? resolvedAlerts.length) > 0 && (
+            <section
+              aria-label={t("tg_app.ops_recently_resolved")}
+              className="space-y-1.5 rounded-2xl border border-border/60 bg-[var(--tg-theme-section-bg-color,hsl(var(--card)))] p-3.5"
+            >
+              <h3 className="flex items-center gap-1.5 text-xs font-medium">
+                <CheckCircle2 className="size-4 text-emerald-500" />
+                {t("tg_app.ops_recently_resolved")}
+              </h3>
+              {preview(resolvedAlerts.length, resolvedCount)}
+              {resolvedAlerts.map((alert) => (
+                <div
+                  key={alert.alert_key}
+                  className="flex flex-wrap items-baseline justify-between gap-x-2 text-[11px]"
+                >
+                  <span>
+                    {t(`tg_app.ops_resolved.${alert.kind}`, {
+                      defaultValue: alertTitle(alert.kind),
+                    })}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground">
+                    {alert.resolved_at
+                      ? formatH23DateTime(alert.resolved_at)
+                      : unknown}
+                  </span>
+                </div>
+              ))}
+            </section>
+          )}
 
           {/* Delivery & Queue */}
           {showDelivery && (

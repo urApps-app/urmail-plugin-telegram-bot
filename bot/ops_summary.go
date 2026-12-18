@@ -55,6 +55,10 @@ func writeOpsSummary(sb *strings.Builder, st OpsStatus, msg i18nBundle, now time
 				sb.WriteString(tr("（请复核）", " (verify status)"))
 			}
 		}
+		// Older hosts omit this total. The shared preview can be truncated.
+		if count := st.Alerts.ResolvedCount; count != nil && *count > 0 {
+			sb.WriteString(fmt.Sprintf(tr("\n近 24 小时已恢复：%d", "\nResolved in the last 24h: %d"), *count))
+		}
 	}
 	state, offsite, ok := strings.Cut(st.LastBackupStatus, " (")
 	backup := label(state)

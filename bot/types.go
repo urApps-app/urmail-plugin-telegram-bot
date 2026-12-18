@@ -463,8 +463,9 @@ type OpsStatus struct {
 		Truncated bool `json:"truncated"`
 	} `json:"queue"`
 	Alerts *struct {
-		FiringCount int `json:"firing_count"`
-		Items       []struct {
+		FiringCount   int  `json:"firing_count"`
+		ResolvedCount *int `json:"resolved_count"`
+		Items         []struct {
 			State      string    `json:"state"`
 			LastSeenAt time.Time `json:"last_seen_at"`
 		} `json:"items"`

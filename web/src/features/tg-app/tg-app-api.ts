@@ -377,6 +377,7 @@ export interface TgOpsStatus {
   readiness?: TgOpsReadiness;
   alerts?: {
     firing_count: number;
+    resolved_count?: number;
     items: TgOpsAlertItem[];
   };
   plugins?: {

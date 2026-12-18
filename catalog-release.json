@@ -1,12 +1,12 @@
 {
-  "version": "4.6.4",
+  "version": "4.6.5",
   "release_notes": {
     "zh-CN": {
-      "summary": "明确缺少邮件整理权限（mail:write）的按钮与引导文案，指向「工作台设置 → 已连接应用 → Telegram Bot → 管理权限」。",
+      "summary": "运维页用中英文标题区分活跃告警与近 24 小时已恢复的告警，分别显示最近观测时间和恢复时间。聊天中的 /ops 摘要单独列出恢复数量。",
       "upgrade_steps": "无需额外操作"
     },
     "en": {
-      "summary": "Clarify missing Manage Mail (mail:write) prompts and guide users directly to Workspace Settings → Connected Apps → Telegram Bot → Manage Permissions.",
+      "summary": "The operations panel separates active alerts from alerts resolved in the last 24 hours, with localized titles and distinct observation and resolution times. The /ops summary reports recoveries separately.",
       "upgrade_steps": "None"
     }
   },

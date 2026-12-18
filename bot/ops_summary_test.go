@@ -40,3 +40,25 @@ func TestOpsSummaryHidesDetailsAndShowsLastObservation(t *testing.T) {
 		}
 	}
 }
+
+func TestOpsSummarySeparatesRecoveriesWithoutExposingDetails(t *testing.T) {
+	var st OpsStatus
+	if err := json.Unmarshal([]byte(`{
+		"alerts":{"firing_count":0,"resolved_count":14,"items":[
+			{"state":"resolved","kind":"onboarding_requires_review","alert_key":"onboarding:1","last_seen_at":"2026-12-11T01:00:00Z","resolved_at":"2026-12-18T01:00:00Z"}
+		]}
+	}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ locale, active, resolved string }{
+		{"zh-CN", "活跃告警：0", "近 24 小时已恢复：14"},
+		{"en", "Active alerts: 0", "Resolved in the last 24h: 14"},
+	} {
+		var sb strings.Builder
+		writeOpsSummary(&sb, st, msgBundle(tc.locale), time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC))
+		text := sb.String()
+		if !strings.Contains(text, tc.active+"\n"+tc.resolved) || strings.Contains(text, "onboarding") || strings.Contains(text, "2026-12-11") {
+			t.Errorf("unexpected alert summary: %s", text)
+		}
+	}
+}
