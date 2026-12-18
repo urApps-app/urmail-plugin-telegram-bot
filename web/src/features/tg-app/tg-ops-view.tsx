@@ -940,7 +940,8 @@ export function TgOpsView({
                         </span>
                       </div>
                     )}
-                    {typeof status.tg_bindings === "number" && (
+                    {typeof (status.own_bindings ?? status.tg_bindings) ===
+                      "number" && (
                       <div className="flex items-center justify-between">
                         <span className="text-[var(--tg-theme-hint-color,hsl(var(--muted-foreground)))]">
                           {t("tg_app.ops_res_tg_bindings", {
@@ -948,7 +949,7 @@ export function TgOpsView({
                           })}
                         </span>
                         <span className="font-semibold tabular-nums">
-                          {status.tg_bindings}
+                          {status.own_bindings ?? status.tg_bindings}
                         </span>
                       </div>
                     )}

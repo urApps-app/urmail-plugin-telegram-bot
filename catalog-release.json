@@ -1,5 +1,5 @@
 {
-  "version": "4.6.3",
+  "version": "4.6.4",
   "release_notes": {
     "zh-CN": {
       "summary": "明确缺少邮件整理权限（mail:write）的按钮与引导文案，指向「工作台设置 → 已连接应用 → Telegram Bot → 管理权限」。",

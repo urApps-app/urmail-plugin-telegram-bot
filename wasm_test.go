@@ -150,8 +150,8 @@ func TestManifest(t *testing.T) {
 		t.Errorf("manifest.id = %q, want %q", manifest.ID, "telegram-bot")
 	}
 	// The version is owned by manifest.json; web/package.json must follow it.
-	if manifest.Version != "4.6.3" {
-		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.6.3")
+	if manifest.Version != "4.6.4" {
+		t.Errorf("manifest.version = %q, want %q", manifest.Version, "4.6.4")
 	}
 	pkgRaw, err := os.ReadFile(filepath.Join("web", "package.json"))
 	if err != nil {

@@ -348,6 +348,7 @@ export interface TgOpsStatus {
   mailboxes_total?: number;
   aliases?: number;
   admins?: number;
+  own_bindings?: number;
   tg_bindings?: number;
   mailbox_storage_bytes?: number;
   mailbox_quota_bytes?: number;
