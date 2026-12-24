@@ -1,12 +1,12 @@
 {
-  "version": "4.6.5",
+  "version": "4.6.6",
   "release_notes": {
     "zh-CN": {
-      "summary": "运维页用中英文标题区分活跃告警与近 24 小时已恢复的告警，分别显示最近观测时间和恢复时间。聊天中的 /ops 摘要单独列出恢复数量。",
+      "summary": "适配 urMail v2.16.0 并同步签名工具链。现有 Bot 绑定、通知策略与 Mini App 配置保持不变。",
       "upgrade_steps": "无需额外操作"
     },
     "en": {
-      "summary": "The operations panel separates active alerts from alerts resolved in the last 24 hours, with localized titles and distinct observation and resolution times. The /ops summary reports recoveries separately.",
+      "summary": "Verify compatibility with urMail v2.16.0 and align signing toolchain. Existing bot bindings, notification policies and Mini App settings are unchanged.",
       "upgrade_steps": "None"
     }
   },
